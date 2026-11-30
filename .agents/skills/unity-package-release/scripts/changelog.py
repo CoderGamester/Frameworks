@@ -10,7 +10,7 @@ The six packages use four different sub-heading dialects:
 None of that needs special handling -- the section body is copied verbatim, which is
 exactly what the published release bodies do. The real hazards are structural:
 
-  * CRLF: services, statechart, googlesheetimporter are CRLF; the others are LF.
+  * CRLF: services, statechart, spreadsheetimporter are CRLF; the others are LF.
     `.gitattributes` has no `text=auto`, so this is committed as-is. Without
     normalisation, `$`-anchored regexes never match and stray \\r lands in the
     release body.

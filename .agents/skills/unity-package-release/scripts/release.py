@@ -1574,7 +1574,7 @@ def _append_arch_log(root: pathlib.Path, bumped: list[tuple[Package, dict]]) -> 
 
 ALL_PACKAGES = [
     "services", "statechart", "uiservice",
-    "googlesheetimporter", "mobileservices", "gamedata",
+    "spreadsheetimporter", "mobileservices", "gamedata",
 ]
 
 

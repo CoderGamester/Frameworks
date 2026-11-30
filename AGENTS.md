@@ -14,7 +14,7 @@ This repository is a Unity 6 host used to develop and validate GameLovers UPM pa
 
 - Unity: 6000.0 or newer. C#: C# 9 with explicit namespaces; no file-scoped namespaces or global usings.
 - The host project is URP-only, using `Assets/Settings/URP-Mobile.asset` and `URP-Mobile_Renderer.asset` in Linear color space.
-- Only `com.gamelovers.uiservice` is URP-dependent. GameData, Services, Statechart, GoogleSheetImporter, and MobileServices must remain render-pipeline-neutral unless their production code gains a justified rendering dependency.
+- Only `com.gamelovers.uiservice` is URP-dependent. GameData, Services, Statechart, SpreadsheetImporter, and MobileServices must remain render-pipeline-neutral unless their production code gains a justified rendering dependency.
 - Runtime assemblies must not reference `UnityEditor`. Editor code belongs under `Editor/` and in editor-only assemblies.
 - Asmdef references are not transitive. Any assembly that consumes a type exposed by another assembly's API must reference the owning assembly directly.
 - An asmdef assembly cannot reference `Assembly-CSharp`, or vice versa. If sample Editor code uses sample runtime types, the sample runtime needs its own asmdef and the Editor asmdef must reference it. Add direct references for third-party types exposed through inherited or generic API shapes.

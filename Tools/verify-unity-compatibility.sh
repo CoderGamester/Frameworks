@@ -26,7 +26,7 @@ case "$requested_mode" in source|published|both) ;; *) echo "--mode must be sour
 editors=(6000.0.81f1 6000.3.21f1 6000.5.7f1)
 packages=(
   com.gamelovers.gamedata
-  com.gamelovers.googlesheetimporter
+  com.gamelovers.spreadsheetimporter
   com.gamelovers.mobileservices
   com.gamelovers.services
   com.gamelovers.statechart
@@ -59,14 +59,14 @@ import json, pathlib, sys
 package, output, mode, root = sys.argv[1:]
 git = {
     "com.gamelovers.gamedata": "https://github.com/CoderGamester/Unity-GameData.git#1.0.3",
-    "com.gamelovers.googlesheetimporter": "https://github.com/CoderGamester/Unity-GoogleSheet-Importer.git#0.7.3",
+    "com.gamelovers.spreadsheetimporter": "https://github.com/CoderGamester/Unity-Spreadsheet-Importer.git#1.0.0",
     "com.gamelovers.mobileservices": "https://github.com/CoderGamester/Unity-MobileServices.git#1.0.1",
     "com.gamelovers.services": "https://github.com/CoderGamester/Unity-Services.git#2.1.2",
     "com.gamelovers.statechart": "https://github.com/CoderGamester/Statechart-HFSM.git#0.9.5",
     "com.gamelovers.uiservice": "https://github.com/CoderGamester/Unity-UiService.git#1.3.0",
 }
 deps = {"com.unity.test-framework": "1.7.0"}
-if package == "com.gamelovers.googlesheetimporter":
+if package == "com.gamelovers.spreadsheetimporter":
     deps["com.gamelovers.gamedata"] = git["com.gamelovers.gamedata"]
 if package == "com.gamelovers.services":
     deps["com.gamelovers.gamedata"] = git["com.gamelovers.gamedata"]
