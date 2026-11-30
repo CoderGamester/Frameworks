@@ -58,9 +58,9 @@ manifest_for() {
 import json, pathlib, sys
 package, output, mode, root = sys.argv[1:]
 git = {
-    "com.gamelovers.gamedata": "https://github.com/CoderGamester/Unity-GameData.git#1.0.3",
-    "com.gamelovers.spreadsheetimporter": "https://github.com/CoderGamester/Unity-Spreadsheet-Importer.git#1.0.0",
-    "com.gamelovers.mobileservices": "https://github.com/CoderGamester/Unity-MobileServices.git#1.0.1",
+    "com.gamelovers.gamedata": "https://github.com/CoderGamester/Unity-GameData.git#1.1.0",
+    "com.gamelovers.spreadsheetimporter": "https://github.com/CoderGamester/Unity-Spreadsheet-Importer.git#1.1.0",
+    "com.gamelovers.mobileservices": "https://github.com/CoderGamester/Unity-MobileServices.git#2.1.0",
     "com.gamelovers.services": "https://github.com/CoderGamester/Unity-Services.git#2.1.2",
     "com.gamelovers.statechart": "https://github.com/CoderGamester/Statechart-HFSM.git#0.9.5",
     "com.gamelovers.uiservice": "https://github.com/CoderGamester/Unity-UiService.git#1.3.0",
