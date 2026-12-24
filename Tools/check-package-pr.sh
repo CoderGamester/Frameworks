@@ -23,3 +23,7 @@ case $(python3 -B -c 'import json, sys; print(json.load(open(sys.argv[1], encodi
     python3 -B "$tools/verify-mobile-permissions.py" "$package"
     ;;
 esac
+
+if ! git -C "$package" diff --quiet "$base" HEAD -- .github/workflows/package-guardrails.yml; then
+  python3 -B "$tools/test-package-readme.py"
+fi
