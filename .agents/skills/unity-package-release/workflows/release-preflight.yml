@@ -4,7 +4,7 @@ name: release-preflight
 on:
   pull_request:
     branches: [master]
-    types: [opened, synchronize, reopened, closed]
+    types: [opened, synchronize, reopened, edited, closed]
 
 permissions:
   contents: read
@@ -22,6 +22,7 @@ jobs:
       - name: Check out the package
         uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           lfs: true
           persist-credentials: false
@@ -46,9 +47,11 @@ jobs:
           python-version: "3.12"
 
       - name: Preflight
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           python3 .release-tooling/.agents/skills/unity-package-release/scripts/release.py \
-            preflight-pr --path . --base "origin/${{ github.base_ref }}" \
+            preflight-pr --path . --base "$PR_BASE_SHA" \
             --event "$GITHUB_EVENT_PATH"
 
   notify-release:

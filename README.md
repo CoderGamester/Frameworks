@@ -1,65 +1,68 @@
 # GameLovers Frameworks
 
-This is the Unity host project for the GameLovers UPM package family. It is a development and validation workspace; each package under `Packages/` is a standalone Git submodule that consumers install independently.
+Build a Unity game with modular packages for data, gameplay, UI and mobile features. Each ships with its own samples and tests. Install only what you need.
 
-[![Unity](https://img.shields.io/badge/Unity-6000.0%20%7C%206000.3%20%7C%206000.5-blue.svg)](https://unity.com/download)
+[<img src="docs/samples/ui-sets.png" width="49%" alt="UI Sets showing health and currencies together">](docs/samples/ui-sets.png) [<img src="docs/samples/mobile-services.png" width="49%" alt="Mobile Services playground showing device status and native UI controls in the Editor">](docs/samples/mobile-services.png)
 
 ## Choose a package
 
-| Package | Use it for | Unity / pipeline | Repository |
-| --- | --- | --- | --- |
-| [GameData](Packages/com.gamelovers.gamedata/README.md) | Typed configuration, observables, serialization, deterministic math, and data tools | 6000.0 minimum; pipeline-neutral | [Unity-GameData](https://github.com/CoderGamester/Unity-GameData) |
-| [Spreadsheet Importer](Packages/com.gamelovers.spreadsheetimporter/README.md) | Editor-time import of Google Sheets, Excel worksheets, and CSV files into ScriptableObject assets | 6000.0 minimum; pipeline-neutral | [Unity-Spreadsheet-Importer](https://github.com/CoderGamester/Unity-Spreadsheet-Importer) |
-| [Services](Packages/com.gamelovers.services/README.md) | Messaging, ticking, pools, persistence, RNG, commands, and Addressables helpers | 6000.0 minimum; pipeline-neutral | [Unity-Services](https://github.com/CoderGamester/Unity-Services) |
-| [Statechart](Packages/com.gamelovers.statechart/README.md) | Hierarchical, parallel, and async state machines | 6000.0 minimum; pipeline-neutral | [Statechart-HFSM](https://github.com/CoderGamester/Statechart-HFSM) |
-| [Mobile Services](Packages/com.gamelovers.mobileservices/README.md) | Local notifications, native UI, haptics, permissions, deep links, and mobile build tooling | 6000.0 minimum; pipeline-neutral | [Unity-MobileServices](https://github.com/CoderGamester/Unity-MobileServices) |
-| [UI Service](Packages/com.gamelovers.uiservice/README.md) | Presenter-based UI orchestration and URP rendering features | 6000.0 minimum; **URP-only** | [Unity-UiService](https://github.com/CoderGamester/Unity-UiService) |
+Choose a package and merge its **Install** example into `Packages/manifest.json`. Include any listed Git dependencies. Unity resolves registry dependencies automatically.
+
+| Install · latest tag | What you can build |
+| --- | --- |
+| [GameData](https://github.com/CoderGamester/Unity-GameData#install)<br>[![GameData tag](https://img.shields.io/github/v/tag/CoderGamester/Unity-GameData?label=)](https://github.com/CoderGamester/Unity-GameData/tags) | Store typed configs, observe changes and run deterministic math.<br>Try [Reactive UI Demo (uGUI)](https://github.com/CoderGamester/Unity-GameData/tree/master/Samples~/Reactive%20UI%20Demo%20%28uGUI%29) |
+| [Spreadsheet Importer](https://github.com/CoderGamester/Unity-Spreadsheet-Importer#install)<br>[![Spreadsheet Importer tag](https://img.shields.io/github/v/tag/CoderGamester/Unity-Spreadsheet-Importer?label=)](https://github.com/CoderGamester/Unity-Spreadsheet-Importer/tags) | Turn Google Sheets, Excel or CSV into ScriptableObjects and optional JSON.<br>Try [Spreadsheet Import](https://github.com/CoderGamester/Unity-Spreadsheet-Importer/tree/master/Samples~/SpreadsheetImport) · Requires GameData |
+| [Services](https://github.com/CoderGamester/Unity-Services#install)<br>[![Services tag](https://img.shields.io/github/v/tag/CoderGamester/Unity-Services?label=)](https://github.com/CoderGamester/Unity-Services/tags) | Send messages, pool objects, save state and load assets.<br>Try [Services Playground](https://github.com/CoderGamester/Unity-Services/tree/master/Samples~/ServicesPlayground) · Requires GameData, UniTask |
+| [Statechart](https://github.com/CoderGamester/Statechart-HFSM#install)<br>[![Statechart tag](https://img.shields.io/github/v/tag/CoderGamester/Statechart-HFSM?label=)](https://github.com/CoderGamester/Statechart-HFSM/tags) | Run nested and parallel game states and debug transitions live.<br>Try [Game Flow](https://github.com/CoderGamester/Statechart-HFSM/tree/master/Samples~/GameFlow) · Requires UniTask |
+| [UI Service](https://github.com/CoderGamester/Unity-UiService#install)<br>[![UI Service tag](https://img.shields.io/github/v/tag/CoderGamester/Unity-UiService?label=)](https://github.com/CoderGamester/Unity-UiService/tags) | Group uGUI and UI Toolkit screens with presenters. **URP only.**<br>Try [UI Sets](https://github.com/CoderGamester/Unity-UiService/tree/master/Samples~/UiSets) · Requires UniTask |
+| [Mobile Services](https://github.com/CoderGamester/Unity-MobileServices#install-and-configure-native-projects)<br>[![Mobile Services tag](https://img.shields.io/github/v/tag/CoderGamester/Unity-MobileServices?label=)](https://github.com/CoderGamester/Unity-MobileServices/tags) | Add notifications, haptics, deep links and cloud saves.<br>Try [Mobile Services Samples](https://github.com/CoderGamester/Unity-MobileServices/tree/master/Samples~/MobileServicesSamples) |
+
+## Try a sample
+
+Select an installed package in **Window → Package Manager** and open **Samples** to explore the 19 examples. For **UI Sets**, select **Both** under **Active Input Handling** or [switch the scene’s input module](https://github.com/CoderGamester/Unity-UiService#first-success-prefabregistry).
+
+Import **Game Flow** from Statechart, open `GameFlow.unity` and enter Play mode. Open **Tools → GameLovers → Statechart Debugger**. Select **Play**, then **Jump** in the game to see **Airborne** and **Spawning** run in parallel.
+
+[<img src="docs/samples/game-flow.png" width="50%" alt="Game Flow during a jump in the first wave">](docs/samples/game-flow.png) [<img src="docs/samples/statechart-debugger.png" width="47%" alt="Live debugger highlighting Airborne and Spawning in parallel">](docs/samples/statechart-debugger.png)
+
+## How the packages fit together
+
+In this example, a designer tunes enemy stats in a spreadsheet. The game reads those stats, updates the HUD and schedules a reminder when the player leaves.
 
 ```mermaid
 flowchart LR
-  GD[GameData] --> SI[Spreadsheet Importer]
-  GD --> S[Services]
-  UT[UniTask] --> S
-  UT --> SC[Statechart]
-  UT --> UI[UI Service]
-  URP[URP] --> UI
+    A[Spreadsheet Importer] -->|enemy stats| B[GameData]
+    B --> C[Game logic]
+    D[Services] -->|messages| C
+    E[Statechart] -->|game phases| C
+    C -->|HUD| F[UI Service]
+    C -->|reminders| G[Mobile Services]
 ```
 
-Earlier Configs Provider and Data Extensions functionality is consolidated into GameData. Input Extensions, Native UI, and Notification Service functionality is consolidated into Mobile Services.
+<details>
+<summary>Moving from an older package?</summary>
+
+GameData includes Configs Provider and Data Extensions. Mobile Services includes Input Extensions, Native UI and Notification Service. For Google Sheet Importer, see the [Spreadsheet Importer migration guide](https://github.com/CoderGamester/Unity-Spreadsheet-Importer/blob/master/MIGRATION.md).
+
+</details>
 
 ## Unity compatibility
 
-All package manifests declare Unity `6000.0` as their minimum compatible editor. The maintained reference streams are `6000.0.x`, `6000.3.x`, and `6000.5.x`; the exact validation editors are `6000.0.81f1`, `6000.3.21f1`, and `6000.5.7f1` (the primary development editor).
+| Scope | Editor version |
+| --- | --- |
+| Package minimum | **Unity 6000.0** |
+| Frameworks host | [Exact version in ProjectVersion.txt](ProjectSettings/ProjectVersion.txt) |
+| [Compatibility runner](Tools/verify-unity-compatibility.sh) targets | `6000.0.87f1` · `6000.3.31f1` · `6000.7.1f1` |
 
-These streams are the compatibility target, not a claim that every untested Unity 6 stream is supported. The repeatable validation runner is [Tools/verify-unity-compatibility.sh](Tools/verify-unity-compatibility.sh); its immutable results are the basis for marking individual matrix cells validated.
+Only **UI Service** requires URP. Test results apply to the exact Editor patch and package revision tested.
 
-This host project itself uses Unity `6000.5.7f1` and URP. That host choice does not make the five pipeline-neutral packages URP dependencies.
+## Develop in Frameworks
 
-## Open the host project
+Clone the host to develop or test the packages together. Open the repository root in Unity.
 
 ```bash
-git clone --recurse-submodules <repository-url>
+git clone --recurse-submodules https://github.com/CoderGamester/Frameworks.git
 cd Frameworks
 ```
 
-If you cloned without submodules:
-
-```bash
-git submodule update --init --recursive
-```
-
-Open the repository root with Unity `6000.5.7f1`. The URP assets of record are under `Assets/Settings/`.
-
-## Test the host
-
-Unity test runs are project-locked and must run serially. With the interactive Editor closed, run:
-
-```bash
-Tools/test-all.sh batch
-```
-
-For rendering, Addressables, or imported samples, also run the Editor half and inspect the visible result; batchmode does not instantiate URP renderer features.
-
-## Contributing and licensing
-
-Make package changes in the corresponding submodule and keep its README, package manifest, samples, and changelog aligned with the behavior. Licenses are defined per package.
+See [Contributing](CONTRIBUTING.md) for setup, PR checks and Unity tests. The [MIT license](LICENSE) covers the host. Each package includes its own license.

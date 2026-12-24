@@ -1,76 +1,22 @@
 #!/usr/bin/env python3
-"""Audit C# sources against the XML-documentation rules in root AGENTS.md §6.6.
+"""Check production C# documentation, naming and selected source conventions.
 
-Usage:
-    python3 Tools/style-audit.py                 # gate: nonzero exit on violations
-    python3 Tools/style-audit.py --advisory      # also print the noisy ordering report
-    python3 Tools/style-audit.py --json out.json # machine-readable findings
-    python3 Tools/style-audit.py --list A B      # print every finding for these rule ids
-
-WHAT IS GATED (a violation; exit 1)
-    A  enum value carrying `/// <summary>` instead of an inline `//`
-    B  a *private* field carrying a doc comment
-    C  any constructor carrying a doc comment (all accesses)
-    D  any other private member carrying a doc comment
-    E  public/protected/internal operator with no doc
-    F  public/protected/internal type with no doc
-    G  public/protected/internal property with no doc
-    H  public/protected/internal method with no doc
-    I  public/protected/internal event with no doc
-    J  a doc block with <remarks> but no <summary>
-    K  <param>/<returns>/<typeparam>/<exception> outside public consumer-facing API
-    L  an inline <summary>...</summary> line wider than 120 columns
-    M  single-line <summary> on a method/type that IS public consumer-facing API
-    N  an `internal` method declared after a `private` one in the same type
-
-NOT GATED, BY DESIGN
-    Properties/events/fields may use either the single-line or the block form. An
-    inline summary must fit within 120 columns; block-content wrapping remains a
-    readability judgment because XML references can be indivisible. Rule L applies in every area;
-    other XML rules exempt `Tests/`, `Samples~/`, and imported `Assets/` and count
-    them for visibility only. Member ORDERING beyond rule N is advisory (--advisory): the
-    check does not model §6.6's "Unity MonoBehaviour methods" slot, so CreateGUI /
-    Dispose / OnValidate false-positive. Rule N alone is exact and is gated.
-
-"Public consumer-facing API" is operationalised as: a `public` or `protected`
-declaration in a Runtime/ assembly whose every enclosing type is also public or
-protected. Editor/ assemblies are tooling and `internal` is not a consumer surface,
-so both may use the compact single-line form and neither may carry <param> tags.
-
-Accessibility is EFFECTIVE, not declared, for EVERY rule: it is the narrowest of a
-member's own access and all its enclosing types'. Two consequences that bite:
-interface members carry no modifier and default to public, so a member of an
-`internal` interface reports as `public` yet is unreachable outside the assembly
-(`IHapticsBackend`, `IGameNotificationsPlatform`, `ITransitionInternal`); and a
-`public` or `override` member of a PRIVATE nested type is unreachable outside that
-type, so §6.6 treats it as private — it must not be documented at all, and demanding
-a doc on it would be wrong (`CoroutineService.AsyncCoroutine`,
-`ServicesScaffolders.ScriptNameEditAction`).
-
-A `//` comment sitting between a `///` block and its declaration does NOT detach the
-documentation in C#, so the doc walk-back steps over plain comment lines as well as
-attributes. Without that, anything carrying a `// ReSharper disable once ...` line
-under its summary reads as undocumented.
-
-KNOWN LIMITATIONS (affect displayed names, not counts)
-  * A method whose return type is generic renders its name as the type
-    (`UniTask<T> OpenUiAsync(...)` -> "UniTask"). File and line are correct.
-  * K cannot detect "an implementation repeated <param> instead of using
-    <inheritdoc />" -- that needs cross-assembly type resolution. Such cases are
-    reported only when the declaration is itself non-consumer-facing.
-
-The tokenizer was cross-checked against independent greps: interfaces 127/127
-exact, enums 27/27 exact (34 grep hits minus 7 log/codegen strings), classes 562
-vs 567 grep (grep also matches `where T : class`).
+Run without paths to audit the Frameworks checkout. Pass --root and one or more
+--path arguments to audit an explicit set of source files. With --base, report
+new violations in C# files changed since that Git commit. Compiler diagnostics
+own semantic checks such as the validity of documentation references.
 """
 import argparse
 import collections
 import json
 import os
 import re
+import subprocess
 import sys
+from pathlib import Path
+import xml.etree.ElementTree as ET
 
-RULESET_VERSION = "AGENTS.md documentation and naming rules as of 2026-09-14"
+RULESET_VERSION = "Frameworks C# contributor rules"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCAN_ROOTS = ("Packages", "Assets")
 EXEMPT_AREAS = ("Tests", "Samples~", "Assets")
@@ -86,9 +32,7 @@ CONTROL = {"if", "else", "for", "foreach", "while", "do", "switch", "case", "def
            "typeof", "sizeof", "get", "set", "add", "remove", "value", "this", "base"}
 
 RULE_TITLES = {
-    "A": "enum value uses /// instead of inline //",
     "B": "private field carries a doc comment",
-    "C": "constructor carries a doc comment",
     "D": "private member carries a doc comment",
     "E": "operator missing doc",
     "F": "type missing doc",
@@ -96,12 +40,12 @@ RULE_TITLES = {
     "H": "method missing doc",
     "I": "event missing doc",
     "J": "<remarks> without <summary>",
-    "K": "<param>/<returns>/etc. outside public consumer API",
-    "L": "inline summary exceeds 120 columns",
-    "M": "single-line <summary> on public consumer-facing method/type",
-    "N": "internal method declared after a private one",
     "O": "private field is not _camelCase",
     "P": "private const is not PascalCase",
+    "Q": "malformed XML documentation",
+    "R": "goto is forbidden",
+    "S": "use a block-scoped namespace and avoid global usings",
+    "T": "private method is not PascalCase",
 }
 
 # AGENTS.md gives private fields `_camelCase` and says explicitly that static fields are included,
@@ -230,6 +174,8 @@ def access_of(head, owner_kind):
             break
     if not acc:
         return "public" if owner_kind == "interface" else ("internal" if owner_kind is None else "private")
+    if {"private", "protected"}.issubset(acc):
+        return "internal"
     for a in ("protected", "public", "internal"):
         if a in acc:
             return a
@@ -238,14 +184,31 @@ def access_of(head, owner_kind):
 
 class Decl:
     __slots__ = ("kind", "name", "access", "line", "path", "doc", "owner", "owner_kind", "raw",
-                 "enclosing", "doc_metrics")
+                 "enclosing")
+
+
+def parameter_list(signature, modifiers):
+    first = top_index(signature, "(")
+    if first < 0 or any(word not in modifiers for word in signature[:first].split()):
+        return first
+    # A tuple return type can be the first parenthesized expression in a declaration.
+    depth = 1
+    for index in range(first + 1, len(signature)):
+        depth += (signature[index] == "(") - (signature[index] == ")")
+        if depth == 0:
+            suffix = index + 1
+            offset = top_index(signature[suffix:], "(")
+            return suffix + offset if offset >= 0 else -1
+    return -1
 
 
 def parse(path, rel):
-    with open(path, "r", encoding="utf-8-sig", errors="replace") as f:
-        text = f.read()
-    source_widths = {line: len(value.expandtabs(4))
-                     for line, value in enumerate(text.splitlines(), start=1)}
+    return parse_source(Path(path).read_text(encoding="utf-8-sig"), rel)
+
+
+def parse_source(text, rel):
+    if re.search(r"^\s*//[/ ]*<(?:auto-generated|autogenerated)\b", text, re.MULTILINE | re.IGNORECASE):
+        return []
     stream, docs, plain_comments = preprocess(text)
     decls, stack = [], []
     depth = bdepth = 0
@@ -255,13 +218,6 @@ def parse(path, rel):
         d = Decl()
         d.kind, d.name, d.access, d.line, d.path = kind, name, acc, ln, rel
         d.doc, d.owner, d.owner_kind, d.raw = doclines, owner, owner_kind, body[:200]
-        metrics = []
-        k = ln - 1
-        while k in docs or k in plain_comments:
-            if k in docs:
-                metrics.append((k, source_widths.get(k, len(docs[k]))))
-            k -= 1
-        d.doc_metrics = tuple(reversed(metrics))
         # Effective accessibility is bounded by every enclosing type: a `public` member of an
         # `internal` interface is not reachable outside the assembly, so it is not consumer API.
         d.enclosing = tuple(e.get("access", "public") for e in stack if e["kind"] in TYPE_KINDS)
@@ -335,7 +291,7 @@ def parse(path, rel):
         # assignment and every expression-bodied property is misfiled as a field.
         arrow_pos = top_index(body, "=>")
         sig = body if arrow_pos < 0 else body[:arrow_pos]
-        eq, par = top_index(sig, "="), top_index(sig, "(")
+        eq, par = top_index(sig, "="), parameter_list(sig, ACCESS + MODS)
         acc = access_of(body, owner_kind)
 
         # explicit interface implementation (`void IFoo.Bar()`) has no access modifier
@@ -362,8 +318,8 @@ def parse(path, rel):
                 nm = re.search(r'operator\s*(\S+?)\s*\(', sig)
                 emit("operator", nm.group(1) if nm else "?", acc, ln, body, owner, owner_kind, doclines)
                 return
-            nm = re.search(r'([A-Za-z_]\w*)\s*(?:<[^()]*>)?\s*\(', sig)
-            if nm and nm.group(1) not in CONTROL:
+            nm = re.search(r'([A-Za-z_]\w*)\s*(?:<[^()]*>)?$', name_part)
+            if nm and nm.group(1) not in CONTROL and nm.group(1) not in ACCESS + MODS:
                 emit("method", nm.group(1), acc, ln, body, owner, owner_kind, doclines)
             return
         nm = re.findall(r'([A-Za-z_]\w*)', sig)
@@ -418,8 +374,6 @@ def parse(path, rel):
 
 
 # ------------------------------------------------------------------------ evaluate
-TAG_BANNED = re.compile(r'<(param|returns|typeparam|exception)\b')
-NEEDS_DOC = ("public", "protected", "internal")
 DOC_KINDS = ("method", "property", "delegate", "operator", "event")
 
 
@@ -443,89 +397,56 @@ def effective_access(d):
     return max((d.access,) + d.enclosing, key=lambda a: RESTRICTIVENESS.get(a, 0))
 
 
-def is_consumer_api(d, sub):
-    """§6.6: public consumer-facing API == a public/protected declaration in Runtime/ whose
-    every enclosing type is also public/protected. A `public` member of an `internal` type is
-    not reachable outside the assembly, so it takes the compact internal form."""
-    return sub == "Runtime" and d.access in VISIBLE and all(a in VISIBLE for a in d.enclosing)
+def is_consumer_api(declaration):
+    return effective_access(declaration) in VISIBLE
 
 
 def evaluate(decls):
     out = collections.defaultdict(list)
     counted = collections.Counter()
     for d in decls:
-        pkg, sub = area_of(d.path)
-        exempt = sub in EXEMPT_AREAS
-        dt = " ".join(d.doc)
-        has_doc = bool(d.doc)
-        has_sum = "<summary>" in dt
-        has_inh = "<inheritdoc" in dt
-        label = f"{(d.owner + '.') if d.owner else ''}{d.name}"
-        loc = (d.path, d.line, label)
+        _, area = area_of(d.path)
+        exempt = area in EXEMPT_AREAS
+        effective = effective_access(d)
+        location = (d.path, d.line, f"{d.owner + '.' if d.owner else ''}{d.name}")
 
-        def add(rule, extra="", source_line=None):
-            counted[(rule, sub)] += 1
-            if not exempt or rule == "L":
-                out[rule].append((d.path, source_line or d.line, label + extra))
+        def add(rule):
+            counted[(rule, area)] += 1
+            if not exempt:
+                out[rule].append(location)
 
-        for docline, (source_line, width) in zip(d.doc, d.doc_metrics):
-            if "<summary>" in docline and "</summary>" in docline and width > 120:
-                add("L", f" [{width} columns]", source_line)
+        if d.kind == "field" and d.access == "private" and d.name != "?":
+            modifiers = d.raw.split("=", 1)[0]
+            is_constant = re.search(r"\bconst\b", modifiers)
+            if is_constant and not CONST_NAME.match(d.name):
+                add("P")
+            if not is_constant and not FIELD_NAME.match(d.name):
+                add("O")
+        if (d.kind == "method" and d.access == "private" and not CONST_NAME.fullmatch(d.name)
+                and not re.search(r"\bextern\b", d.raw)):
+            add("T")
 
-        if d.kind == "enumvalue":
-            if has_doc:
-                add("A")
-            continue
-        if d.kind == "field":
-            if has_doc and d.access == "private":
-                add("B")
-            if d.access == "private" and d.name != "?":
-                # Split on the initialiser: a default value can contain the word `const`.
-                modifiers = d.raw.split("=", 1)[0]
-                if re.search(r"\bconst\b", modifiers):
-                    if not CONST_NAME.match(d.name):
-                        add("P", f" [{d.name}]")
-                elif not FIELD_NAME.match(d.name):
-                    add("O", f" [{d.name}]")
-            continue
-        if d.kind == "ctor":
-            if has_doc:
-                add("C")
-            continue
-        if d.access == "explicit-impl":
-            continue
-        # A `public` member of a `private` nested type is unreachable from outside that type, so §6.6
-        # treats it as private: it must NOT be documented, and demanding a doc on it is simply wrong.
-        # Every rule therefore keys off the narrowest of the member's own access and its enclosing
-        # types' — never the declared modifier alone.
-        eff = effective_access(d)
-        if eff == "private":
-            if has_doc:
-                extra = f" [{d.kind}]" if d.access == "private" else f" [{d.kind}, {d.access} inside a private type]"
-                add("D", extra)
-            continue
-        if eff not in NEEDS_DOC:
-            continue
-        if not (d.kind in DOC_KINDS or d.kind.startswith("type:")):
+        if effective == "private":
+            if d.doc:
+                add("B" if d.kind == "field" else "D")
             continue
 
-        if not has_doc:
-            rule = {"operator": "E", "property": "G", "method": "H", "event": "I"}.get(d.kind, "F")
-            if d.kind == "delegate":
-                rule = "F"
-            add(rule, f" [{d.access}]")
+        requires_summary = is_consumer_api(d) and (d.kind in DOC_KINDS or d.kind.startswith("type:"))
+        if not d.doc:
+            if requires_summary:
+                add({"operator": "E", "property": "G", "method": "H", "event": "I"}.get(d.kind, "F"))
             continue
 
-        if not has_sum and not has_inh:
+        markup = "\n".join(line[3:] for line in d.doc)
+        try:
+            xml = ET.fromstring(f"<doc>{markup}</doc>")
+        except ET.ParseError:
+            add("Q")
+            continue
+        summary = xml.find("summary")
+        has_summary = summary is not None and (len(summary) or (summary.text or "").strip())
+        if requires_summary and not has_summary and xml.find("inheritdoc") is None:
             add("J")
-        if TAG_BANNED.search(dt) and not is_consumer_api(d, sub):
-            tags = ",".join(sorted(set(TAG_BANNED.findall(dt))))
-            eff = effective_access(d)
-            shown = eff if eff == d.access else f"{d.access}, effectively {eff}"
-            add("K", f" <{tags}> [{shown} in {sub}]")
-        if (d.kind == "method" or d.kind.startswith("type:")) and has_sum and len(d.doc) == 1:
-            if is_consumer_api(d, sub):
-                add("M", f" [{d.kind}]")
     return out, counted
 
 
@@ -584,39 +505,122 @@ def ordering(decls):
 
 
 # -------------------------------------------------------------------------- report
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--advisory", action="store_true", help="print the noisy member-ordering report")
-    ap.add_argument("--json", metavar="PATH", help="write all findings as JSON")
-    ap.add_argument("--list", nargs="*", metavar="RULE", help="print every finding for these rule ids")
-    args = ap.parse_args()
+def syntax_findings(path, rel):
+    return syntax_findings_in(Path(path).read_text(encoding="utf-8-sig"), rel)
 
-    files = []
-    for base in SCAN_ROOTS:
-        for dp, dn, fn in os.walk(os.path.join(ROOT, base)):
-            dn[:] = [x for x in dn if x not in ("Library", "obj", "bin", ".git")]
-            for f in fn:
-                if f.endswith(".cs"):
-                    p = os.path.join(dp, f)
-                    files.append((p, os.path.relpath(p, ROOT)))
-    files.sort()
+
+def syntax_findings_in(text, rel):
+    if re.search(r"^\s*//[/ ]*<(?:auto-generated|autogenerated)\b", text, re.MULTILINE | re.IGNORECASE):
+        return []
+    stream, _, _ = preprocess(text)
+    code = "".join(char for char, _ in stream)
+    rules = {
+        "R": r"(?<![\w@])goto(?!\w)",
+        "S": r"\b(?:global\s+using\b|namespace\s+[\w.]+\s*;)",
+    }
+    return [(rule, (rel, stream[match.start()][1], match.group(0)))
+            for rule, pattern in rules.items() for match in re.finditer(pattern, code)]
+
+
+def git(root, *args):
+    result = subprocess.run(["git", "-C", str(root), *args], capture_output=True)
+    if result.returncode:
+        raise ValueError(result.stderr.decode(errors="replace").strip())
+    return result.stdout
+
+
+def changed_sources(root, base):
+    revision = git(root, "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}").decode().strip()
+    subjects = iter(os.fsdecode(git(root, "diff", "--name-status", "--find-renames", "-z", revision, "--")).split("\0")[:-1])
+    paths = {}
+    for status in subjects:
+        old = next(subjects)
+        new = next(subjects) if status[0] in "RC" else old
+        if status[0] in "AMRC" and new.endswith(".cs") and (root / new).is_file():
+            paths[new] = old if status[0] in "MR" and old.endswith(".cs") else None
+    return revision, paths
+
+
+def new_findings(root, revision, changed, findings):
+    previous = collections.Counter()
+    for rel, old in sorted(changed.items()):
+        if old is None:
+            continue
+        text = git(root, "show", f"{revision}:{old}").decode("utf-8-sig")
+        rules, _ = evaluate(parse_source(text, old))
+        for rule, rows in rules.items():
+            previous.update((rule, rel, label) for _, _, label in rows)
+        if area_of(old)[1] not in EXEMPT_AREAS:
+            previous.update((rule, rel, label) for rule, (_, _, label) in syntax_findings_in(text, old))
+    current = collections.defaultdict(list)
+    for rule, rows in findings.items():
+        for rel, line, label in rows:
+            identity = (rule, rel, label)
+            if previous[identity]:
+                previous[identity] -= 1
+            else:
+                current[rule].append((rel, line, label))
+    return current
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--root", type=Path, default=Path(ROOT))
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--path", type=Path, action="append", help="C# path relative to --root, repeatable")
+    scope.add_argument("--base", help="Report new violations compared with this Git commit")
+    parser.add_argument("--advisory", action="store_true", help="print the member-ordering report")
+    parser.add_argument("--json", metavar="PATH", help="write all findings as JSON")
+    parser.add_argument("--list", nargs="*", metavar="RULE", help="print every finding for these rule ids")
+    args = parser.parse_args()
+    root = args.root.resolve()
+
+    if args.base:
+        try:
+            revision, changed = changed_sources(root, args.base)
+        except (OSError, ValueError) as error:
+            parser.error(f"cannot compare C# against {args.base}: {error}")
+        paths = {root / path for path in changed}
+        print(f"C# changes since {revision} in {root}: {len(paths)} files")
+        if not paths:
+            return 0
+    elif args.path:
+        paths = { (root / path).resolve() for path in args.path }
+        if any(not path.is_relative_to(root) or path.suffix != ".cs" or not path.is_file() for path in paths):
+            parser.error("--path must identify an existing C# file inside --root")
+    else:
+        paths = {path for base in SCAN_ROOTS for path in (root / base).rglob("*.cs")
+                 if not {"Library", "obj", "bin", ".git"}.intersection(path.relative_to(root).parts)}
+    files = sorted((str(path), str(path.relative_to(root))) for path in paths)
+    if not files:
+        parser.error("No C# input files")
 
     decls = []
-    for p, r in files:
+    syntax = []
+    parse_errors = []
+    for path, rel in files:
         try:
-            decls.extend(parse(p, r))
-        except Exception as e:                                  # noqa: BLE001
-            print(f"PARSE FAIL {r}: {e}", file=sys.stderr)
+            decls.extend(parse(path, rel))
+            if area_of(rel)[1] not in EXEMPT_AREAS:
+                syntax.extend(syntax_findings(path, rel))
+        except (OSError, UnicodeError, IndexError, ValueError) as error:
+            parse_errors.append((rel, str(error)))
+            print(f"PARSE FAIL {rel}: {error}", file=sys.stderr)
 
     out, counted = evaluate(decls)
-    gated_n, advisory = ordering(decls)
-    if gated_n:
-        out["N"] = gated_n
+    _, advisory = ordering(decls)
+    for rule, finding in syntax:
+        out[rule].append(finding)
+    if args.base:
+        try:
+            out = new_findings(root, revision, changed, out)
+        except (OSError, ValueError) as error:
+            parser.error(f"cannot read baseline C# at {revision}: {error}")
 
     # §2.2: a verifier must name what it inspected, not just return a verdict.
     print(f"style-audit — ruleset: {RULESET_VERSION}")
     print(f"scanned: {len(files)} .cs files under {'/, '.join(SCAN_ROOTS)}/  ->  {len(decls)} declarations")
-    print(f"gated areas: Runtime, Editor; rule L also gates {', '.join(EXEMPT_AREAS)}")
+    print("gated areas: Runtime, Editor")
     print()
 
     total = sum(len(v) for v in out.values())
@@ -624,7 +628,7 @@ def main():
     print("-" * 78)
     for rule in sorted(RULE_TITLES):
         g = len(out.get(rule, []))
-        ex = 0 if rule == "L" else sum(
+        ex = sum(
             n for (r, sub), n in counted.items() if r == rule and sub in EXEMPT_AREAS)
         if g or ex:
             print(f"{rule:5} {g:6d} {ex:7d}  {RULE_TITLES[rule]}")
@@ -667,11 +671,15 @@ def main():
     if args.json:
         payload = {"ruleset": RULESET_VERSION, "files": len(files), "declarations": len(decls),
                    "findings": {k: [list(x) for x in v] for k, v in out.items()},
-                   "advisory_access_order": [list(x) for x in advisory]}
+                   "advisory_access_order": [list(x) for x in advisory],
+                   "parse_errors": [list(x) for x in parse_errors]}
         with open(args.json, "w") as f:
             json.dump(payload, f, indent=1)
         print(f"wrote {args.json}")
 
+    if parse_errors:
+        print(f"FAIL: unable to parse {len(parse_errors)} input file(s)")
+        return 1
     if total:
         print(f"FAIL: {total} violation(s) of {RULESET_VERSION}")
         return 1

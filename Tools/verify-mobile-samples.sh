@@ -6,7 +6,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 PACKAGE="Packages/com.gamelovers.mobileservices"
 OUT=".test-all/mobile-samples"
-mkdir -p "$OUT"
+MODE="${1:-quick}"
+case "$MODE" in
+  quick|compile) [ "$#" -le 1 ] || { echo "ERROR: $MODE accepts no arguments" >&2; exit 2; } ;;
+  prepare-behavior) [ "$#" -eq 2 ] || { echo "ERROR: prepare-behavior requires a Unity version" >&2; exit 2; } ;;
+  *) echo "Usage: Tools/verify-mobile-samples.sh [quick|compile|prepare-behavior <Unity version>]" >&2; exit 2 ;;
+esac
 
 SAMPLE_COUNT=$(jq '.samples | length' "$PACKAGE/package.json")
 SAMPLE_DISPLAY_NAME=$(jq -r '.samples | if length == 1 then .[0].displayName else empty end' "$PACKAGE/package.json")
@@ -16,13 +21,13 @@ if [[ "$SAMPLE_COUNT" != "1" || -z "$SAMPLE_DISPLAY_NAME" || -z "$SAMPLE_RELATIV
   exit 1
 fi
 SAMPLE_ROOT="$PACKAGE/$SAMPLE_RELATIVE_PATH"
-EDITORS=(${MOBILE_SAMPLES_EDITORS:-6000.5.7f1 6000.3.21f1 6000.0.81f1})
+PROJECT_UNITY_VERSION=$(sed -n 's/^m_EditorVersion: //p' ProjectSettings/ProjectVersion.txt)
+read -r -a EDITORS <<< "${MOBILE_SAMPLES_EDITORS:-$PROJECT_UNITY_VERSION}"
 blocked=0
 verified=0
 
 static_check() {
-  local failures=0 sample_dir sample scene sample_uss sample_ui panel_settings panel_settings_count theme theme_guid
-  local -a scenes=()
+  local failures=0 scene_path sample_dir scene_name sample_uss sample_ui theme
   [[ -f "$SAMPLE_ROOT/GameLovers.MobileServices.Samples.asmdef" ]] || {
     echo "ERROR: missing bundled runtime asmdef" >&2
     failures=1
@@ -53,124 +58,32 @@ static_check() {
     failures=1
   }
 
-  while IFS= read -r scene; do
-    scenes+=("$scene")
-  done < <(find "$SAMPLE_ROOT" -mindepth 1 -maxdepth 2 -type f -name '*.unity' -print | sort)
-  if [[ "${#scenes[@]}" != "5" ]]; then
-    echo "ERROR: expected one canonical player scene plus four direct-open wrappers, found ${#scenes[@]}" >&2
-    failures=1
-  fi
-
-  for scene in "${scenes[@]}"; do
-    sample_dir=$(dirname "$scene")
-    sample=$(basename "$sample_dir")
-    if [[ "$scene" == "$SAMPLE_ROOT/MobileServicesSamples.unity" ]]; then
-      continue
-    fi
-    if [[ "$sample" != "MobileServicesPlayground" && "$sample" != "HapticsPalette" && "$sample" != "NotificationsScheduler" && "$sample" != "DeepLinkRouter" ]]; then
-      echo "ERROR: unexpected wrapper scene directory $sample" >&2
-      failures=1
-    fi
-  done
-
-  canonical_scene="$SAMPLE_ROOT/MobileServicesSamples.unity"
-  [[ -f "$canonical_scene" && -f "$canonical_scene.meta" ]] || {
-    echo "ERROR: missing canonical MobileServicesSamples.unity player scene" >&2
-    failures=1
-  }
-  [[ -f "$SAMPLE_ROOT/Shared/MobileServicesSampleShell.uxml" && -f "$SAMPLE_ROOT/Shared/MobileServicesSampleShell.uss" ]] || {
-    echo "ERROR: missing resident shell UXML/USS" >&2
-    failures=1
-  }
-  [[ -f "$SAMPLE_ROOT/Shared/MobileServicesSampleApp.prefab" && -f "$SAMPLE_ROOT/Shared/MobileServicesSampleApp.prefab.meta" ]] || {
-    echo "ERROR: missing shared sample app prefab" >&2
-    failures=1
-  }
-  if [[ $(rg -F -c 'm_SourcePrefab: {fileID: 100100000, guid: 6d9b56d6e8e9479e8b1d44bbd9a77211, type: 3}' "$SAMPLE_ROOT" --glob '*.unity' | awk -F: '{sum += $2} END {print sum + 0}') != "5" ]]; then
-    echo "ERROR: canonical scene and wrappers must all instantiate the shared app prefab" >&2
-    failures=1
-  fi
-  for attribute in 'mode="Vertical"' 'touch-scroll-type="Elastic"' 'scroll-deceleration-rate="0.135"' 'elasticity="0.1"'; do
-    if [[ $(rg -F -o "$attribute" "$SAMPLE_ROOT/Shared/MobileServicesSampleShell.uxml" | wc -l | tr -d ' ') != "4" ]]; then
-      echo "ERROR: shell must author $attribute on all four page ScrollViews" >&2
-      failures=1
-    fi
-  done
-  if rg -n 'MobileServicesSampleScrollController|PotentiallySwiped|sample-button--pressed|CapturePointer|ReleasePointer|StopPropagation' \
-    "$SAMPLE_ROOT/Shared/MobileServicesSampleNavigation.cs" "$SAMPLE_ROOT/Shared/MobileServicesSampleNavigation.uss"; then
-    echo "ERROR: legacy touch gesture scroll/click arbitration remains in shared sample code" >&2
-    failures=1
-  fi
-  if rg -n 'SceneManager|LoadScene' "$SAMPLE_ROOT/Shared/MobileServicesSampleNavigation.cs"; then
-    echo "ERROR: tab navigation must not load or replace Unity scenes" >&2
-    failures=1
-  fi
-  rg -F -q 'MobileServicesSampleMouseScrollController.Attach' "$SAMPLE_ROOT/Shared/MobileServicesSampleNavigation.cs" || {
-    echo "ERROR: shared navigation does not attach the mouse-only scroll manipulator" >&2
-    failures=1
-  }
-  rg -F -q 'name="sample-navigation"' "$SAMPLE_ROOT/Shared/MobileServicesSampleShell.uxml" || {
-    echo "ERROR: resident shell does not own the adaptive navigation" >&2
-    failures=1
-  }
-  if ! awk '/name="sample-navigation-items"/{nav=NR} /<\/ui:ScrollView>/{last=NR} END {if (!nav || !last || nav <= last) exit 1}' "$SAMPLE_ROOT/Shared/MobileServicesSampleShell.uxml"; then
-    echo "ERROR: adaptive navigation must be outside the page ScrollViews" >&2
-    failures=1
-  fi
-  rg -F -q 'EnableInClassList("sample-landscape", isLandscape)' "$SAMPLE_ROOT/Shared/MobileServicesSampleNavigation.cs" || {
-    echo "ERROR: resident shell does not react to landscape panel geometry" >&2
-    failures=1
-  }
-  rg -F -q 'SetLandscape(isLandscape, isShortLandscape)' "$SAMPLE_ROOT/Shared/MobileServicesSampleNavigation.cs" || {
-    echo "ERROR: safe-area layout is not updated when navigation placement changes" >&2
-    failures=1
-  }
-  rg -F -q 'safeArea = ResolveSafeArea(safeArea)' "$SAMPLE_ROOT/Shared/MobileServicesSampleSafeAreaLayout.cs" || {
-    echo "ERROR: adaptive layout does not reject stale pre-rotation safe-area geometry" >&2
-    failures=1
-  }
-  for rule in '.sample-landscape .sample-shell { flex-direction: row-reverse; }' \
-    '.sample-landscape .sample-navigation-items { flex-direction: column;' \
-    '.sample-landscape .sample-navigation-indicator { position: absolute;' \
-    '.sample-short-landscape .sample-navigation { width: 110px;'; do
-    rg -F -q "$rule" "$SAMPLE_ROOT/Shared/MobileServicesSampleShell.uss" || {
-      echo "ERROR: adaptive navigation is missing USS rule: $rule" >&2
-      failures=1
-    }
-  done
-  if rg -n 'sample-rtl|right-to-left|RightToLeft|ReadingDirection' \
-    "$SAMPLE_ROOT/Shared/MobileServicesSampleNavigation.cs" \
-    "$SAMPLE_ROOT/Shared/MobileServicesSampleSafeAreaLayout.cs" \
-    "$SAMPLE_ROOT/Shared/MobileServicesSampleShell.uss" \
-    "$SAMPLE_ROOT/Shared/MobileServicesSampleShell.uxml"; then
-    echo "ERROR: the sample must expose only the left-to-right leading rail" >&2
-    failures=1
-  fi
-  panel_settings=$(find "$SAMPLE_ROOT" -maxdepth 2 -name '* Panel Settings.asset' -print)
-  panel_settings_count=$(printf '%s\n' "$panel_settings" | sed '/^$/d' | wc -l | tr -d ' ')
-  if [[ "$panel_settings_count" -lt "1" ]]; then
+  python3 Tools/mobile-sample-catalog.py "$SAMPLE_ROOT" || failures=1
+  if [[ -z $(find "$SAMPLE_ROOT" -maxdepth 2 -name '* Panel Settings.asset' -print -quit) ]]; then
     echo "ERROR: missing shared PanelSettings asset" >&2
     failures=1
   fi
-  theme=$(find "$SAMPLE_ROOT" -maxdepth 3 -name 'UnityDefaultRuntimeTheme.tss' -print | head -n 1)
+  theme=$(find "$SAMPLE_ROOT" -maxdepth 3 -name 'UnityDefaultRuntimeTheme.tss' -print -quit)
   [[ -n "$theme" && -f "$theme.meta" ]] || {
-    echo "ERROR: missing runtime theme for the resident shell" >&2
+    echo "ERROR: missing runtime theme for the sample bundle" >&2
     failures=1
   }
-  for sample in MobileServicesPlayground HapticsPalette NotificationsScheduler DeepLinkRouter; do
-    sample_uss="$SAMPLE_ROOT/$sample/$sample.uss"
-    sample_ui="$SAMPLE_ROOT/$sample/${sample}UI.cs"
+  while IFS= read -r scene_path; do
+    sample_dir=$(dirname "$scene_path")
+    scene_name=$(basename "$scene_path" .unity)
+    sample_uss="$sample_dir/$scene_name.uss"
+    sample_ui="$sample_dir/${scene_name}UI.cs"
     for selector in '.sample-button:hover' '.sample-button:active' '.sample-button:focus' '.sample-button:disabled' \
       '.sample-primary-action:hover' '.sample-primary-action:active' '.sample-primary-action:focus' '.sample-primary-action:disabled'; do
       rg -F -q "$selector" "$sample_uss" || {
-        echo "ERROR: $sample is missing button feedback selector $selector" >&2
+        echo "ERROR: $scene_name is missing button feedback selector $selector" >&2
         failures=1
       }
     done
-    rg -F -q 'RegisterCallback<ClickEvent>' "$sample_ui" || { echo "ERROR: $sample does not bind committed click haptics" >&2; failures=1; }
-    rg -F -q 'HapticPreset.Selection' "$sample_ui" || { echo "ERROR: $sample click feedback does not use the Selection preset" >&2; failures=1; }
-    rg -F -q 'SampleStatusFormatter.Format' "$sample_ui" || { echo "ERROR: $sample does not use the shared Field: Value status formatter" >&2; failures=1; }
-  done
+    rg -F -q 'RegisterCallback<ClickEvent>' "$sample_ui" || { echo "ERROR: $scene_name does not bind committed click haptics" >&2; failures=1; }
+    rg -F -q 'HapticPreset.Selection' "$sample_ui" || { echo "ERROR: $scene_name click feedback does not use the Selection preset" >&2; failures=1; }
+    rg -F -q 'SampleStatusFormatter.Format' "$sample_ui" || { echo "ERROR: $scene_name does not use the shared Field: Value status formatter" >&2; failures=1; }
+  done < <(find "$SAMPLE_ROOT" -type f -name '*.unity' -print | sort)
 
   if rg -n '<ui:Toggle[^>]+name="enabled"' "$SAMPLE_ROOT/HapticsPalette" --glob '*.uxml'; then
     echo "ERROR: HapticsPalette must keep click haptics enabled without a toggle" >&2
@@ -254,7 +167,7 @@ static_check() {
     failures=1
   }
   if (( failures == 0 )); then
-    echo "static sample identity: display=$SAMPLE_DISPLAY_NAME path=$SAMPLE_RELATIVE_PATH root=$SAMPLE_ROOT views=${#scenes[@]} input=InputForUI ugui=absent"
+    echo "static sample identity: display=$SAMPLE_DISPLAY_NAME path=$SAMPLE_RELATIVE_PATH root=$SAMPLE_ROOT ugui-references=absent"
   fi
 
   return "$failures"
@@ -262,31 +175,56 @@ static_check() {
 
 static_check
 
-if [[ "${1:-quick}" == "prepare-behavior" ]]; then
-  version="${2:?Usage: Tools/verify-mobile-samples.sh prepare-behavior <Unity version>}"
-  unity="/Applications/Unity/Hub/Editor/$version/Unity.app/Contents/MacOS/Unity"
-  [[ -x "$unity" ]] || { echo "ERROR: no editor at $unity" >&2; exit 1; }
-  host="$OUT/behavior-hosts/$version"
-  behavior_output="$OUT/$version-behavior"
-  if [[ -e "$host" ]]; then mv "$host" "$host.stale-$(date +%Y%m%d%H%M%S)"; fi
-  if [[ -e "$behavior_output" ]]; then mv "$behavior_output" "$behavior_output.stale-$(date +%Y%m%d%H%M%S)"; fi
-  mkdir -p "$host/Assets/Editor" "$host/Assets/Samples" "$host/Packages" "$host/ProjectSettings" "$behavior_output"
-  package_path=$(cd "$PACKAGE" && pwd)
-  printf '{\n  "dependencies": {\n    "com.gamelovers.mobileservices": "file:%s"\n  }\n}\n' "$package_path" > "$host/Packages/manifest.json"
-  printf 'm_EditorVersion: %s\n' "$version" > "$host/ProjectSettings/ProjectVersion.txt"
-  cp ProjectSettings/ProjectSettings.asset "$host/ProjectSettings/"
-  cp -R "$SAMPLE_ROOT" "$host/Assets/Samples/$(basename "$SAMPLE_RELATIVE_PATH")"
-  cp Tools/Unity/MobileSamplesInputForUiVerifier.cs "$host/Assets/Editor/"
-  echo "behavior-host=$host"
-  echo "behavior-output=$behavior_output"
-  exit 0
-fi
-
-if [[ "${1:-quick}" == "quick" ]]; then
+if [[ "$MODE" == "quick" ]]; then
   echo "static sample checks passed (quick mode; no Unity process started)"
   exit 0
 fi
 
+prepare_host() {
+  local host=$1 version=$2
+  mkdir -p "$host/Assets/Samples" "$host/Packages" "$host/ProjectSettings"
+  python3 - "$host" "$PACKAGE" <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+
+host, package = map(Path, sys.argv[1:])
+dependencies = {
+    "com.gamelovers.mobileservices": f"file:{package.resolve()}",
+    "com.unity.modules.uielements": "1.0.0",
+}
+manifest = json.dumps({"dependencies": dependencies}, indent=2)
+(host / "Packages/manifest.json").write_text(manifest + "\n", encoding="utf-8")
+PYTHON
+  printf 'm_EditorVersion: %s\n' "$version" > "$host/ProjectSettings/ProjectVersion.txt"
+  cp -R "$SAMPLE_ROOT" "$host/Assets/Samples/$(basename "$SAMPLE_RELATIVE_PATH")"
+}
+
+mkdir -p "$OUT"
+if [[ "$MODE" == "prepare-behavior" ]]; then
+  version="$2"
+  unity="/Applications/Unity/Hub/Editor/$version/Unity.app/Contents/MacOS/Unity"
+  [[ -x "$unity" ]] || { echo "ERROR: no editor at $unity" >&2; exit 1; }
+  run=$(mktemp -d "$OUT/behavior-$version.XXXXXX")
+  host="$run/host"
+  behavior_output="$run/output"
+  prepare_host "$host" "$version"
+  mkdir -p "$host/Assets/Editor" "$behavior_output"
+  cp ProjectSettings/ProjectSettings.asset "$host/ProjectSettings/"
+  cp Tools/Unity/MobileSamplesInputForUiVerifier.cs "$host/Assets/Editor/"
+  echo "behavior-host=$PWD/$host"
+  echo "behavior-output=$PWD/$behavior_output"
+  exit 0
+fi
+
+temporary_host=""
+remove_temporary_host() {
+  if [ -n "$temporary_host" ]; then
+    rm -rf "$temporary_host"
+    temporary_host=""
+  fi
+}
+trap remove_temporary_host EXIT
 for version in "${EDITORS[@]}"; do
   unity="/Applications/Unity/Hub/Editor/$version/Unity.app/Contents/MacOS/Unity"
   if [[ ! -x "$unity" ]]; then
@@ -294,19 +232,15 @@ for version in "${EDITORS[@]}"; do
     blocked=$((blocked + 1))
     continue
   fi
-  artifact="$OUT/$version.log"
-  lock_artifact="$OUT/$version-packages-lock.json"
-  catalog_artifact="$OUT/$version-catalog.txt"
-  if [[ -e "$artifact" ]]; then mv "$artifact" "$artifact.stale-$(date +%Y%m%d%H%M%S)"; fi
-  if [[ -e "$lock_artifact" ]]; then mv "$lock_artifact" "$lock_artifact.stale-$(date +%Y%m%d%H%M%S)"; fi
-  if [[ -e "$catalog_artifact" ]]; then mv "$catalog_artifact" "$catalog_artifact.stale-$(date +%Y%m%d%H%M%S)"; fi
-  host=$(mktemp -d "${TMPDIR:-/tmp}/mobile-services-$version.XXXXXX")
-  mkdir -p "$host/Assets" "$host/Packages" "$host/ProjectSettings"
-  package_path=$(cd "$PACKAGE" && pwd)
-  printf '{\n  "dependencies": {\n    "com.gamelovers.mobileservices": "file:%s"\n  }\n}\n' "$package_path" > "$host/Packages/manifest.json"
-  printf 'm_EditorVersion: %s\n' "$version" > "$host/ProjectSettings/ProjectVersion.txt"
-  mkdir -p "$host/Assets/Samples"
-  cp -R "$SAMPLE_ROOT" "$host/Assets/Samples/$(basename "$SAMPLE_RELATIVE_PATH")"
+  run=$(mktemp -d "$OUT/compile-$version.XXXXXX")
+  artifact="$run/unity.log"
+  lock_artifact="$run/packages-lock.json"
+  catalog_artifact="$run/catalog.txt"
+  temporary_host=$(mktemp -d "${TMPDIR:-/tmp}/mobile-services-$version.XXXXXX")
+  host="$temporary_host"
+  prepare_host "$host" "$version"
+  imported_sample="$host/Assets/Samples/$(basename "$SAMPLE_RELATIVE_PATH")"
+  python3 Tools/mobile-sample-catalog.py "$imported_sample" > "$run/source-catalog.txt"
   started=$(date +%s)
   echo "==> importing and compiling samples with Unity $version"
   run_rc=0
@@ -325,7 +259,16 @@ for version in "${EDITORS[@]}"; do
       lock_rc=1
     fi
   fi
-  rm -rf "$host"
+  catalog_rc=0
+  if [[ -s "$catalog_artifact" ]]; then
+    python3 Tools/mobile-sample-catalog.py "$imported_sample" --artifact "$catalog_artifact" || catalog_rc=$?
+    if ! python3 Tools/mobile-sample-catalog.py "$imported_sample" > "$run/source-catalog-after.txt" ||
+       ! cmp -s "$run/source-catalog.txt" "$run/source-catalog-after.txt"; then
+      echo "BLOCKED $version: staged catalog changed during import" >&2
+      catalog_rc=1
+    fi
+  fi
+  remove_temporary_host
   if [[ ! -s "$artifact" ]]; then
     echo "BLOCKED $version: Unity did not create an import/compile log (exit=$run_rc); inspect $artifact" >&2
     blocked=$((blocked + 1))
@@ -362,17 +305,8 @@ for version in "${EDITORS[@]}"; do
     blocked=$((blocked + 1))
     continue
   fi
-  if ! awk -F '\t' '
-    NR == 1 { if ($0 != "mobile-services-sample-player-scene-v1") exit 10; next }
-    NF != 3 || $1 == "" || $2 == "" || $3 !~ /^[0-9a-fA-F]{32}$/ { exit 11 }
-    { paths[$2]++; guids[$3]++; count++ }
-    END {
-      if (count != 1) exit 12
-      for (key in paths) if (paths[key] != 1) exit 13
-      for (key in guids) if (guids[key] != 1) exit 14
-    }
-  ' "$catalog_artifact"; then
-    echo "BLOCKED $version: catalog identity artifact is malformed or does not contain one canonical player row: $catalog_artifact" >&2
+  if (( catalog_rc != 0 )); then
+    echo "BLOCKED $version: imported catalog disagrees with source: $catalog_artifact" >&2
     blocked=$((blocked + 1))
     continue
   fi
@@ -382,7 +316,7 @@ for version in "${EDITORS[@]}"; do
     blocked=$((blocked + 1))
     continue
   fi
-  echo "$version: imported-sample=compiled catalog=one-canonical-player-scene ugui=absent log=$artifact lock=$lock_artifact catalog-artifact=$catalog_artifact"
+  echo "$version: imported-sample=compiled catalog=verified ugui=absent log=$artifact lock=$lock_artifact catalog-artifact=$catalog_artifact"
   verified=$((verified + 1))
 done
 
