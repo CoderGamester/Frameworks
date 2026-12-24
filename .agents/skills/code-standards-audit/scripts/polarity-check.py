@@ -21,7 +21,7 @@ with a fabricated relative path, so no file is created under Packages/ where a c
 `git add -A` could sweep it up.
 
 Usage:
-    python3 .agents/skills/code-standards-audit/scripts/polarity-check.py [--verbose]
+    python3 .agents/skills/code-standards-audit/scripts/polarity-check.py [--verbose] [--root CHECKOUT]
 
 Exit 0 when every expectation holds, 1 otherwise.
 """
@@ -33,9 +33,12 @@ import tempfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", ".."))
 
-_spec = importlib.util.spec_from_file_location("style_audit", os.path.join(ROOT, "Tools", "style-audit.py"))
-sa = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(sa)
+
+def load_auditor(root):
+    spec = importlib.util.spec_from_file_location("style_audit", os.path.join(root, "Tools", "style-audit.py"))
+    auditor = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(auditor)
+    return auditor
 
 # A path the tool will classify as gated Runtime code.
 FAKE_REL = os.path.join("Packages", "com.gamelovers.fixture", "Runtime", "Fixture.cs")
@@ -86,14 +89,6 @@ namespace Fx {
     }
 }""", "a private field carrying a doc comment"),
 
-    ("C", """
-namespace Fx {
-    public class C {
-        /// <summary>Doc on a constructor.</summary>
-        public C() { }
-    }
-}""", "constructors are never documented, whatever their access"),
-
     ("D", """
 namespace Fx {
     public class C {
@@ -101,16 +96,6 @@ namespace Fx {
         private void M() { }
     }
 }""", "a private method carrying a doc comment"),
-
-    ("A", """
-namespace Fx {
-    /// <summary>An enum.</summary>
-    public enum E {
-        /// <summary>Doc above an enum value.</summary>
-        A,
-        B
-    }
-}""", "enum values take an inline // comment, never a /// block"),
 
     ("H", """
 namespace Fx {
@@ -131,45 +116,6 @@ namespace Fx {
         public int Undocumented => 1;
     }
 }""", "an undocumented public property (expression-bodied, the shape once misfiled as a field)"),
-
-    ("K", """
-namespace Fx {
-    internal interface I {
-        /// <summary>Does a thing.</summary>
-        /// <param name="a">The thing.</param>
-        void M(int a);
-    }
-}""", "<param> on an internal member, which is not consumer-facing API"),
-
-    ("L", """
-namespace Fx {
-    internal class C {
-        /// <summary>This deliberately oversized inline summary proves the checker measures the complete indented physical source line instead of only counting the XML content after trimming.</summary>
-        internal void M() { }
-    }
-}""", "an inline summary whose complete physical line exceeds 120 columns"),
-
-    ("M", """
-namespace Fx {
-    /// <summary>
-    /// A type.
-    /// </summary>
-    public class C {
-        /// <summary>One-liner on public Runtime API.</summary>
-        public void M() { }
-    }
-}""", "public consumer-facing methods take the multi-line block form"),
-
-    ("N", """
-namespace Fx {
-    /// <summary>
-    /// A type.
-    /// </summary>
-    public class C {
-        private void Helper() { }
-        internal void Seam() { }
-    }
-}""", "an internal method declared after a private one"),
 
     ("D", """
 namespace Fx {
@@ -242,25 +188,6 @@ namespace Fx {
     }
 }
 """, "a conforming private constant"),
-    ("L", """
-namespace Fx {
-    internal class C {
-        /// <summary>
-        /// This intentionally long block-summary content line proves rule L targets collapsed inline layout instead of mass-firing on established XML prose and indivisible references.
-        /// </summary>
-        internal void M() { }
-    }
-}""", "an already-multiline summary is not treated as a collapsed inline-layout violation"),
-
-    ("L", """
-namespace Fx {
-    internal class C {
-        /// <summary>
-        /// A single sentence may wrap across short physical lines.
-        /// </summary>
-        internal void M() { }
-    }
-}""", "a multi-line single-sentence summary whose physical lines fit within 120 columns"),
 
     ("H", """
 namespace Fx {
@@ -288,7 +215,78 @@ namespace Fx {
     }
 }""", "a // comment does not detach XML documentation in C#"),
 
-    ("N", """
+
+]
+
+# These forms all produce valid XML and should be accepted.
+MUST_PASS_SYNTHETIC = [
+    ("""
+namespace Fx {
+    /// <summary>Creates a fixture.</summary>
+    public class C {
+        /// <summary>Doc on a constructor.</summary>
+        public C() { }
+    }
+}""", 'a documented public constructor is allowed'),
+    ("""
+namespace Fx {
+    /// <summary>An enum.</summary>
+    public enum E {
+        /// <summary>Doc above an enum value.</summary>
+        A,
+        B
+    }
+}""", 'XML can document a consumer-visible enum value'),
+    ("""
+namespace Fx {
+    internal interface I {
+        /// <summary>Does a thing.</summary>
+        /// <param name="a">The thing.</param>
+        void M(int a);
+    }
+}""", 'internal contracts may use XML tags when helpful'),
+    ("""
+namespace Fx {
+    internal class C {
+        /// <summary>This deliberately oversized inline summary proves the checker measures the complete indented physical source line instead of only counting the XML content after trimming.</summary>
+        internal void M() { }
+    }
+}""", 'summary wrapping is a readability choice'),
+    ("""
+namespace Fx {
+    /// <summary>
+    /// A type.
+    /// </summary>
+    public class C {
+        /// <summary>One-liner on public Runtime API.</summary>
+        public void M() { }
+    }
+}""", 'public summaries may use a concise inline form'),
+    ("""
+namespace Fx {
+    internal class C {
+        /// <summary>
+        /// This intentionally long block-summary content line proves rule L targets collapsed inline layout instead of mass-firing on established XML prose and indivisible references.
+        /// </summary>
+        internal void M() { }
+    }
+}""", 'multi-line XML can include long content'),
+
+]
+
+# This signal is advisory. Unity callbacks and extern declarations belong to earlier groups.
+METHOD_ORDERING_HINTS = [
+    (True, """
+namespace Fx {
+    /// <summary>
+    /// A type.
+    /// </summary>
+    public class C {
+        private void Helper() { }
+        internal void Seam() { }
+    }
+}""", 'an internal method declared after a private one'),
+    (False, """
 namespace Fx {
     /// <summary>
     /// A type.
@@ -297,9 +295,8 @@ namespace Fx {
         private void OnDestroy() { }
         internal void Seam() { }
     }
-}""", "Unity message methods have their own ordering slot ahead of methods-by-access"),
-
-    ("N", """
+}""", 'Unity message methods have their own ordering slot ahead of methods-by-access'),
+    (False, """
 namespace Fx {
     /// <summary>
     /// A type.
@@ -309,7 +306,8 @@ namespace Fx {
         private static extern void Native();
         internal void Seam() { }
     }
-}""", "a [DllImport] extern declaration sits with the interop surface, not the private block"),
+}""", 'a [DllImport] extern declaration sits with the interop surface, not the private block'),
+
 ]
 
 # ------------------------------------------------------------ must-be-silent (live repo)
@@ -321,9 +319,9 @@ MUST_BE_SILENT_LIVE = [
      "the math lookup tables were renamed to _camelCase"),
     ("P", "RngService.cs", "",
      "the service's private constants were renamed to PascalCase"),
-    ("K", "IUiService.cs", "",
-     "<param> on a public consumer-facing interface is explicitly permitted by §6.6"),
-    ("M", "IHapticsBackend.cs", "",
+    ("Q", "IUiService.cs", "",
+     "consumer-facing parameter documentation is valid XML"),
+    ("H", "IHapticsBackend.cs", "",
      "members of an INTERNAL interface default to public but are not consumer-facing API"),
     ("D", "CoroutineService.cs", "AsyncCoroutine",
      "AsyncCoroutine is a private nested class; effective accessibility makes its members private"),
@@ -335,47 +333,49 @@ MUST_BE_SILENT_LIVE = [
 ]
 
 
-def rules_for(snippet):
-    """Parse a snippet in memory and return the set of rule ids it triggers."""
+def inspect_snippet(auditor, snippet):
+    """Return policy findings and the method-ordering advisory signal separately."""
     fd, path = tempfile.mkstemp(suffix=".cs")
     try:
         with os.fdopen(fd, "w") as fh:
             fh.write(snippet)
-        decls = sa.parse(path, FAKE_REL)
+        decls = auditor.parse(path, FAKE_REL)
+        syntax = auditor.syntax_findings(path, FAKE_REL)
     finally:
         os.unlink(path)
-    out, _ = sa.evaluate(decls)
-    gated_n, _ = sa.ordering(decls)
-    if gated_n:
-        out["N"] = gated_n
-    return {r for r, v in out.items() if v}
+    out, _ = auditor.evaluate(decls)
+    order_hint, _ = auditor.ordering(decls)
+    return {r for r, v in out.items() if v} | {r for r, _ in syntax}, bool(order_hint)
 
 
-def live_findings():
+def live_findings(auditor, root):
     files = []
-    for base in sa.SCAN_ROOTS:
-        for dp, dn, fn in os.walk(os.path.join(ROOT, base)):
+    for base in auditor.SCAN_ROOTS:
+        for dp, dn, fn in os.walk(os.path.join(root, base)):
             dn[:] = [x for x in dn if x not in ("Library", "obj", "bin", ".git")]
             for f in fn:
                 if f.endswith(".cs"):
                     p = os.path.join(dp, f)
-                    files.append((p, os.path.relpath(p, ROOT)))
-    decls = []
+                    files.append((p, os.path.relpath(p, root)))
+    decls, syntax = [], []
     for p, r in sorted(files):
-        decls.extend(sa.parse(p, r))
-    out, _ = sa.evaluate(decls)
-    gated_n, _ = sa.ordering(decls)
-    if gated_n:
-        out["N"] = gated_n
+        decls.extend(auditor.parse(p, r))
+        if auditor.area_of(r)[1] not in auditor.EXEMPT_AREAS:
+            syntax.extend(auditor.syntax_findings(p, r))
+    out, _ = auditor.evaluate(decls)
+    for rule, finding in syntax:
+        out[rule].append(finding)
     return out, len(files), len(decls)
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--verbose", action="store_true")
+    ap.add_argument("--root", default=ROOT, help="Frameworks checkout to audit")
     args = ap.parse_args()
+    auditor = load_auditor(args.root)
 
-    print(f"ruleset: {sa.RULESET_VERSION}")
+    print(f"ruleset: {auditor.RULESET_VERSION}")
     passed = failed = 0
 
     def report(ok, label, detail):
@@ -388,18 +388,29 @@ def main():
 
     print("\n-- must-flag (synthetic) --")
     for rule, snippet, why in MUST_FLAG:
-        got = rules_for(snippet)
+        got, _ = inspect_snippet(auditor, snippet)
         report(rule in got, f"[{rule}] {why}",
                f"expected rule {rule} to fire; fired: {sorted(got) or 'nothing'}")
 
     print("\n-- must-be-silent (synthetic) --")
     for rule, snippet, why in MUST_BE_SILENT_SYNTHETIC:
-        got = rules_for(snippet)
+        got, _ = inspect_snippet(auditor, snippet)
         report(rule not in got, f"[{rule}] {why.splitlines()[0]}",
                f"expected rule {rule} silent; fired: {sorted(got) or 'nothing'}")
 
+    print("\n-- must pass in full (synthetic) --")
+    for snippet, why in MUST_PASS_SYNTHETIC:
+        got, _ = inspect_snippet(auditor, snippet)
+        report(not got, why, f"unexpected findings: {sorted(got) or 'none'}")
+
+    print("\n-- advisory method-ordering signal (synthetic) --")
+    for expected, snippet, why in METHOD_ORDERING_HINTS:
+        got, actual = inspect_snippet(auditor, snippet)
+        report(actual == expected and not got, why,
+               f"expected advisory={expected}; actual={actual}, gated findings={sorted(got)}")
+
     print("\n-- must-be-silent (live repo) --")
-    findings, nfiles, ndecls = live_findings()
+    findings, nfiles, ndecls = live_findings(auditor, args.root)
     print(f"        (scanned {nfiles} files, {ndecls} declarations)")
     for rule, path_frag, member_frag, why in MUST_BE_SILENT_LIVE:
         hits = [x for x in findings.get(rule, [])
@@ -407,9 +418,8 @@ def main():
         report(not hits, f"[{rule}] {path_frag} {member_frag}".rstrip(),
                f"{why}; hits: {hits[:2] or 'none'}")
 
-    leaks = [x[0] for rule, v in findings.items() if rule != "L" for x in v
-             if "/Tests/" in x[0] or "Samples~" in x[0]]
-    report(not leaks, "exempt-area scoping (all but cross-area summary-width rule L)",
+    leaks = [x[0] for v in findings.values() for x in v if auditor.area_of(x[0])[1] in auditor.EXEMPT_AREAS]
+    report(not leaks, "exempt-area scoping",
            f"{len(leaks)} leak(s), e.g. {leaks[:2]}")
 
     total = sum(len(v) for v in findings.values())

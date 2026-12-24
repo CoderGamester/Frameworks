@@ -5,20 +5,9 @@ description: Audit either the whole repository or the exact changed-script set a
 
 # Code standards audit
 
-Repository-wide or change-scoped enforcement of the mechanical rules in root `AGENTS.md` §6.6 —
-XML documentation, enum-value comments, member ordering, and adjacent script conventions.
-`Tools/style-audit.py` is the engine for its supported rules; this skill is the procedure around it.
+Use `Tools/style-audit.py` to audit the mechanical rules in the root `AGENTS.md` Implementation rules and XML documentation sections. The checker reports consumer API documentation, private XML, malformed XML, naming and selected C# syntax. Member ordering is advisory.
 
-The engine already exists and already passes. Most runs are therefore small: measure, act on a
-handful of findings, re-verify. The long phases below matter when the count comes back large.
-
-> **A finding count is worthless until the tool that produced it has been validated and the rule
-> it enforces has been triaged.** The first full run of this audit opened at 912 findings.
-> Rewriting the rule took it to 551 before any code changed, and a further slice of the remainder
-> turned out to be defects in the checker rather than real findings. Acting on the raw 912 would
-> have deleted correct documentation.
-
----
+Run the polarity fixtures before applying findings in bulk. Review a small sample against the source before changing it.
 
 ## Phase 0 — Measure
 
@@ -31,6 +20,7 @@ For a changed-script audit, derive and retain an inventory such as `.test-all/ch
 
 ```bash
 python3 Tools/style-audit.py                    # gate; nonzero exit on violations
+python3 Tools/style-audit.py --root Packages/com.gamelovers.services --base origin/develop
 python3 Tools/style-audit.py --list H G          # every finding for specific rules
 python3 Tools/style-audit.py --json out.json     # machine-readable
 python3 Tools/style-audit.py --advisory          # member-ordering report (NOT gated, noisy)
@@ -40,9 +30,7 @@ Never estimate a number that will be acted on (§2.2). For a repository audit, a
 the mechanical gate. For a changed-script audit, continue with the exempt-area and shell checks
 below even when the global gate passes.
 
-`Tools/style-audit.py` gates Runtime and Editor XML rules and intentionally exempts `Tests/` and `Samples~/`. A changed-script request still requires direct checks across those exempt files for private naming, member order, closure renames, comments, namespaces, assembly boundaries, and test conventions. A global style PASS does not settle that scope.
-
-Summary layout is the exception to the XML exemption: rule L applies in Runtime, Editor, Tests, Samples, and imported Assets. A single sentence may span several physical lines; use the inline form only when the complete indented line fits within 120 columns, with tabs expanded to four columns. Once block form is used, wrapping remains a readability judgment rather than a mechanical width gate because XML references can be indivisible.
+The checker gates production Runtime and Editor source. Test, sample and imported Assets source are exempt from the package audit. Include untracked source in change-scoped reviews via explicit `--path` arguments. Use `Tools/verify-changed-text.py` for formatting preservation and `Tools/verify-package-boundaries.py` for Unity assembly and asset metadata checks.
 
 For changed shell tools, run `bash -n` and ShellCheck when installed. Treat verification scripts and Unity verifier sources as production-quality tooling: they must follow project style, compile without avoidable warnings on every supported editor, and print the identity and non-empty size of artifacts they validate.
 
@@ -123,27 +111,14 @@ property in two packages.
 alternative is hundreds. Present each conflict to the user with the count attached — the
 resolution is theirs, not yours.
 
-⚠️ Editing §6.6's `### Code comments` subsection has a hidden cost: all six
-`Packages/*/Tests/AGENTS.md` quote it **verbatim** and line 7 of each mandates that any change be
-applied to all six in the same session, one commit per submodule. Confine edits to
-`### XML documentation rules` and that mandate never fires. Verify with a byte comparison:
-
-```bash
-extract() { awk '/^### Code comments$/{f=1} /^### XML documentation rules$/{f=0} f'; }
-diff <(git show HEAD:AGENTS.md | extract) <(extract < AGENTS.md) && echo IDENTICAL
-```
-
-Print the byte count too — a diff of two empty extracts passes vacuously (§2.2).
-
----
+Root `AGENTS.md` owns the XML policy. The package test guides synchronize their shared test rules through `Tools/lint-agent-guides.py`.
 
 ## Phase 3 — Remediate mechanical first
 
 Order matters: mechanical edits are script-verifiable, prose is not. Doing them together makes
 the diff unreviewable.
 
-**Mechanical** — deletions (docs on private members, on constructors), enum `///` → inline `//`,
-banned-tag removal, member moves, and `/// <inheritdoc />` on overrides.
+Remove XML from effectively private declarations. Preserve explanations of public construction, ownership and compatibility. Use `<inheritdoc />` where a documented contract applies to the implementation.
 
 **One precondition on `<inheritdoc />`:** it must point at a base that actually carries a
 `<summary>`. Aimed at an undocumented base it yields empty IntelliSense, no compiler error, and
@@ -167,10 +142,7 @@ ordering race) and delete the rest.
 
 ## Phase 4 — Prose
 
-Order by consumer value: public API first, editor tooling later, math/value types last. Per §6.6,
-public consumer-facing API takes the multi-line block form; `internal`, editor-only and sample
-members keep one sentence but use the inline form only when the complete line fits within 120
-columns.
+Start with the supported runtime and Editor API. Document internal contracts when the description helps their callers. Use one-line or wrapped summaries according to readability.
 
 **Write what the signature cannot say.** A summary restating the member name is worse than none.
 The ones that earned their place in the recorded run:
@@ -212,36 +184,6 @@ multi-line regexes match differently across reordered lines.
 
 ---
 
-## Phase 6 — Commit and verify
+## Phase 6 — Verify
 
-**Stage explicit paths. Never `git add -A`** (§2.4) — with a concurrent agent it sweeps their work
-into your commit under your message, and this has already happened twice. Check
-`git status --porcelain` for files you did not touch, and `git diff --cached --stat` before
-committing.
-
-One commit per submodule, then one host commit bumping the pointers. Fold CHANGELOG entries into
-each package's existing **unpublished** top section using `**Docs**:` (§2.7 pre-publication rule —
-no version bumps, no new sections); check `git -C Packages/<pkg> tag --list | tail` against
-`package.json` to confirm it is unpublished. Watch for a duplicate `**Docs**:` heading in the same
-section and merge if so.
-
-Verify per §2.5 — both environments, Editor half first because both write the same results file:
-
-```bash
-Tools/test-all.sh editor        # opens Editor, clears stale results, prints the run snippet
-# drive PlayMode via unity-mcp Unity_RunCommand, then:
-Tools/test-all.sh editor-save   # BEFORE batch, or compare reads one run twice
-# close the Editor, then:
-Tools/test-all.sh batch
-Tools/test-all.sh compare
-```
-
-The evidence is the `distinct runs: …` and `same code: …` lines, not the verdict. If nothing
-`.cs`/`.asmdef` changed since a previous batch run, its recorded `.codeid` still applies and only
-the Editor half needs re-running — verify the ids match before relying on that. Take warning
-counts from the `-runTests` log only (§2.2: test assemblies do not compile in a plain `-quit`
-open). A `kill -TERM` on the Editor can leave an orphaned `Temp/UnityLockfile`; remove it only
-after `pgrep` confirms no process, or the next liveness check reads it as a running Editor.
-
-Leave `ProjectSettings/ProjectSettings.asset` alone — expected churn from opening the Editor
-(§2.4).
+Run the guide linter after editing contributor guidance. Recheck the original changed-source inventory and run the relevant package suites for changes that affect compilation or behavior. The root guide owns the Unity evidence workflow.

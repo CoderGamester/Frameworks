@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/Tools/check-package-version.py\" gate-commit",
+            "command": "root=\"$(git rev-parse --show-superproject-working-tree 2>/dev/null)\"; [ -n \"$root\" ] || root=\"$(git rev-parse --show-toplevel 2>/dev/null)\"; if [ -n \"$root\" ] && [ -f \"$root/Tools/check-package-version.py\" ]; then exec python3 \"$root/Tools/check-package-version.py\" gate-commit; fi",
             "timeout": 5
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/Tools/agent-roster.py\" join",
+            "command": "root=\"$(git rev-parse --show-superproject-working-tree 2>/dev/null)\"; [ -n \"$root\" ] || root=\"$(git rev-parse --show-toplevel 2>/dev/null)\"; if [ -n \"$root\" ] && [ -f \"$root/Tools/agent-roster.py\" ]; then exec python3 \"$root/Tools/agent-roster.py\" join; fi",
             "timeout": 5,
             "statusMessage": "Checking for concurrent agents"
           }
@@ -29,7 +29,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/Tools/agent-roster.py\" leave",
+            "command": "root=\"$(git rev-parse --show-superproject-working-tree 2>/dev/null)\"; [ -n \"$root\" ] || root=\"$(git rev-parse --show-toplevel 2>/dev/null)\"; if [ -n \"$root\" ] && [ -f \"$root/Tools/agent-roster.py\" ]; then exec python3 \"$root/Tools/agent-roster.py\" leave; fi",
             "timeout": 5
           }
         ]
