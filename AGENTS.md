@@ -30,6 +30,7 @@ This repository is a Unity 6 host used to develop and validate GameLovers UPM pa
 - Serialize Git mutations across submodules and inspect partial success before continuing.
 - Move Unity assets with their `.meta` files. New Unity-visible assets need stable unique metadata before commit; prefer generation by the intended Unity Editor unless a package sample explicitly requires deterministic hand-authored GUIDs.
 - Preserve each edited file's BOM, line endings, and final-newline convention.
+- Frameworks and package PR checks validate changed text against the PR base. `Tools/check-package-pr.sh <package-root> <base>` runs the same package assembly, asset metadata, C# and RCR checks locally.
 - Delete tracked files inside a submodule with `git -C Packages/<package> rm <relative-path>`; the host repository does not own paths below a submodule gitlink.
 - Before a deliberate `git reset --soft` squash, stage every intended working-tree change and verify the cached diff. This is the narrow exception where `git add -A` may be required, and only on a quiet, fully inspected tree.
 - Opening Unity may dirty `ProjectSettings/ProjectSettings.asset`. Treat that as unrelated generated churn unless the task intentionally changes project settings.
@@ -105,7 +106,7 @@ This repository is a Unity 6 host used to develop and validate GameLovers UPM pa
 - Describe the contract callers need for public and protected types, methods, properties, events, and extension points, including supported Editor APIs. Document fields, enum values, and public constructors when their meaning, units, defaults, or ownership need explanation.
 - Document internal APIs when a caller needs a non-obvious shared contract. Keep private and effectively private declarations free of XML. Tests, generated code, and sample drivers need no XML summaries.
 - Put XML above attributes. Prefer a short summary and add tags for behavior the signature cannot express. Place shared documentation on the interface or base class and use `inheritdoc` when it resolves to that contract. Wrap for readability.
-- Run `python3 Tools/style-audit.py` for the mechanical checks. Review the content of consumer contracts during API review.
+- `Tools/style-audit.py --root <package-root> --base <base>` reports new violations in changed C#. Check semantic documentation references with the compiler and review the content of consumer contracts during API review.
 
 ### Member ordering
 

@@ -24,6 +24,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+from typing import NamedTuple
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent /
                        ".agents/skills/unity-package-release/scripts"))
@@ -32,151 +33,162 @@ import changelog  # noqa: E402
 MODE_DEFAULT = "shadow"
 MODES = ("enforce", "shadow", "off")
 DISABLED_MARKER = "package-version-gate.disabled"
-GIT_GLOBAL_OPTIONS_WITH_VALUE = ("-C", "-c", "--exec-path", "--git-dir", "--work-tree", "--namespace")
+PACKAGE_FILES = ("CHANGELOG.md", "package.json")
+LONG_VALUE_OPTIONS = {
+    "--message", "--file", "--reuse-message", "--reedit-message", "--template",
+    "--author", "--date", "--cleanup", "--squash", "--trailer",
+}
+LONG_FLAGS = {
+    "--quiet", "--verbose", "--signoff", "--no-signoff", "--edit", "--no-edit",
+    "--verify", "--no-verify", "--amend", "--allow-empty", "--allow-empty-message",
+    "--gpg-sign", "--no-gpg-sign", "--status", "--no-status", "--reset-author",
+    "--no-post-rewrite",
+}
 
 
-def tokenize_segment(chunk: str) -> list[str]:
-    """Split one shell segment into tokens, tolerating quoting a shell balances later.
-
-    A here-document is the repository's normal way to write a multi-line commit message,
-    and it leaves the segment holding `git commit` with an unbalanced quote. Skipping a
-    segment that fails to parse therefore hides the most common commit of all, so fall
-    back to whitespace tokens with the quote characters removed. Requiring `git` in
-    argv[0] is what still rejects a quoted mention such as `rg "git commit"`.
-    """
-    try:
-        return shlex.split(chunk)
-    except ValueError:
-        return chunk.replace('"', " ").replace("'", " ").split()
+class Commit(NamedTuple):
+    directory: str
+    selection: str
+    paths: tuple[str, ...]
 
 
 def command_segments(command: str) -> list[list[str]]:
-    """Split a shell command into argv lists, one per `;`/`&&`/`||`/pipe/newline segment.
-
-    An operator inside a quoted argument does not end a segment, so a grep alternation such
-    as `"a|git commit|b"` stays one token instead of surfacing a `git commit` segment. An
-    unbalanced quote (a here-document body) runs to the end of the command, which leaves
-    every segment before it intact.
-    """
-    segments: list[list[str]] = []
-    chunk: list[str] = []
+    """Read literal shell arguments for a direct command, optionally preceded by cd &&."""
+    segments = []
+    chunk = []
     quote = None
+    escaped = False
+    command = command.strip()
     index = 0
-
-    def flush() -> None:
-        text = "".join(chunk).strip()
-        tokens = tokenize_segment(text) if text else []
-        if tokens:
-            segments.append(tokens)
-        chunk.clear()
-
     while index < len(command):
         char = command[index]
-        if quote:
-            if char == quote:
+        if escaped:
+            escaped = False
+        elif quote == "'":
+            if char == "'":
                 quote = None
-            elif char == "\\" and quote == '"' and index + 1 < len(command):
-                chunk.append(char)
-                index += 1
-                char = command[index]
-            chunk.append(char)
-        elif char in ("'", '"'):
+        elif char == "\\":
+            following = command[index + 1:index + 2]
+            if following == "\n" or (quote == '"' and following in ("$", "`")):
+                return []
+            escaped = True
+        elif quote == '"':
+            if char == '"':
+                quote = None
+            elif char in "$`":
+                return []
+        elif char in "'\"":
             quote = char
-            chunk.append(char)
-        elif char == "\\" and index + 1 < len(command):
-            chunk.append(char)
-            index += 1
-            chunk.append(command[index])
-        elif command.startswith(("||", "&&"), index):
-            flush()
-            index += 1
-        elif char in ";|&\n":
-            flush()
+        elif command.startswith("&&", index):
+            segments.append("".join(chunk))
+            chunk.clear()
+            index += 2
+            continue
+        elif char in "$`;&|\n<>(){}*?[]~#":
+            return []
+        chunk.append(char)
+        index += 1
+    if escaped or quote or len(segments) > 1:
+        return []
+    segments.append("".join(chunk))
+    try:
+        return [shlex.split(segment) for segment in segments]
+    except ValueError:
+        return []
+
+
+def commit_paths(tokens: list[str]) -> tuple[str, tuple[str, ...]] | None:
+    """Parse only options whose effect on the candidate tree is known."""
+    paths = []
+    selection = "index"
+    only = False
+    allows_no_paths = False
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        index += 1
+        if token == "--":
+            paths.extend(tokens[index:])
+            break
+        if token in ("-a", "--all"):
+            selection = "all"
+        elif token in ("-o", "--only"):
+            only = True
+        elif token in ("--amend", "--allow-empty"):
+            allows_no_paths = True
+        elif token.startswith("--"):
+            name, equals, _ = token.partition("=")
+            if name in LONG_VALUE_OPTIONS:
+                if not equals:
+                    if index == len(tokens):
+                        return None
+                    index += 1
+            elif name not in LONG_FLAGS or (equals and name != "--gpg-sign"):
+                return None
+        elif token.startswith("-") and token != "-":
+            for offset, option in enumerate(token[1:], 2):
+                if option in "mFCct":
+                    if offset == len(token):
+                        if index == len(tokens):
+                            return None
+                        index += 1
+                    break
+                if option == "S":
+                    break
+                if option == "a":
+                    selection = "all"
+                elif option == "o":
+                    only = True
+                elif option not in "qvsen":
+                    return None
         else:
-            chunk.append(char)
-        index += 1
-    flush()
-    return segments
+            paths.append(token)
+    if selection == "all" and (paths or only):
+        return None
+    if paths:
+        return "paths", tuple(paths)
+    if only:
+        # --only without a pathspec can amend or make an empty commit from HEAD.
+        return ("head", ()) if allows_no_paths else None
+    return selection, ()
 
 
-def is_git_commit(command: str) -> bool:
-    """True when any segment invokes `git commit` for real, ignoring quoted mentions."""
-    for tokens in command_segments(command):
-        index = 0
-        while index < len(tokens) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", tokens[index]):
+def commit_invocation(command: str, cwd: str) -> Commit | None:
+    segments = command_segments(command)
+    if not segments:
+        return None
+    directory = cwd
+    if len(segments) == 2:
+        cd = segments.pop(0)
+        if len(cd) != 2 or cd[0] != "cd" or cd[1].startswith("-") or not cd[1]:
+            return None
+        if os.environ.get("CDPATH") and not os.path.isabs(cd[1]):
+            return None
+        directory = os.path.join(directory, cd[1])
+
+    tokens = segments[0]
+    if not tokens or tokens[0] != "git":
+        return None
+    index = 1
+    while index < len(tokens):
+        if tokens[index] == "-C" and index + 1 < len(tokens):
+            directory = os.path.join(directory, tokens[index + 1])
+            index += 2
+        elif tokens[index] == "--no-pager":
             index += 1
-        if index < len(tokens) and tokens[index] == "env":
-            index += 1
-        if index >= len(tokens):
-            continue
-        executable = tokens[index]
-        if executable != "git" and not executable.endswith("/git"):
-            continue
-        index += 1
-        while index < len(tokens):
-            token = tokens[index]
-            if token in GIT_GLOBAL_OPTIONS_WITH_VALUE:
-                index += 2
-                continue
-            if token.startswith("--") or token.startswith("-"):
-                index += 1
-                continue
+        else:
             break
-        if index < len(tokens) and tokens[index] == "commit":
-            if "--dry-run" in tokens:
-                continue
-            return True
-    return False
-
-
-
-def is_git_commit(command: str) -> bool:
-    """True when a segment invokes `git commit` for real, ignoring a quoted mention."""
-    for tokens in command_segments(command):
-        index = 0
-        while index < len(tokens) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", tokens[index]):
-            index += 1
-        if index < len(tokens) and tokens[index] == "env":
-            index += 1
-        if index >= len(tokens):
-            continue
-        executable = tokens[index]
-        if executable != "git" and not executable.endswith("/git"):
-            continue
-        index += 1
-        while index < len(tokens):
-            token = tokens[index]
-            if token in GIT_GLOBAL_OPTIONS_WITH_VALUE:
-                index += 2
-                continue
-            if token.startswith("-"):
-                index += 1
-                continue
-            break
-        if index < len(tokens) and tokens[index] == "commit":
-            if "--dry-run" in tokens:
-                continue
-            return True
-    return False
+    if index == len(tokens) or tokens[index] != "commit":
+        return None
+    options = commit_paths(tokens[index + 1:])
+    if options is None:
+        return None
+    return Commit(directory, *options)
 
 
 def commit_directories(command: str, cwd: str) -> list[str]:
-    """Directories a `git commit` in this command would run in: an explicit -C, a preceding cd, or cwd."""
-    directories: list[str] = []
-    current = cwd
-    for tokens in command_segments(command):
-        if tokens and tokens[0] == "cd" and len(tokens) > 1:
-            candidate = tokens[1]
-            current = candidate if os.path.isabs(candidate) else os.path.join(current, candidate)
-            continue
-        explicit = None
-        for position, token in enumerate(tokens):
-            if token == "-C" and position + 1 < len(tokens):
-                explicit = tokens[position + 1]
-        if is_git_commit(" ".join(shlex.quote(token) for token in tokens)):
-            target = explicit or current
-            directories.append(target if os.path.isabs(target) else os.path.join(current, target))
-    return directories
+    invocation = commit_invocation(command, cwd)
+    return [invocation.directory] if invocation else []
 
 
 def package_root(directory: str) -> pathlib.Path | None:
@@ -186,8 +198,6 @@ def package_root(directory: str) -> pathlib.Path | None:
         return None
     path = pathlib.Path(top)
     if path.parent.name != "Packages":
-        return None
-    if not (path / "package.json").is_file() or not (path / "CHANGELOG.md").is_file():
         return None
     return path
 
@@ -263,6 +273,114 @@ def problems_for(package: pathlib.Path) -> list[str]:
     return found
 
 
+def candidate_git(directory: str | pathlib.Path, *args: str) -> bytes | None:
+    """Only invoke Git read operations and keep its success separate from empty output."""
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(directory), *args], capture_output=True, timeout=2,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def candidate_worktree(package: pathlib.Path, path: str) -> bytes | None:
+    attributes = candidate_git(package, "check-attr", "-z", "filter", "working-tree-encoding", "ident", "--", path)
+    if attributes is None or any(value not in (b"unspecified", b"unset")
+                                 for value in attributes.split(b"\0")[2::3]):
+        return None
+    file = package / path
+    if file.is_symlink() or not file.is_file():
+        return None
+    try:
+        return file.read_bytes()
+    except OSError:
+        return None
+
+
+def index_objects(package: pathlib.Path) -> dict[str, str] | None:
+    records = candidate_git(package, "ls-files", "--stage", "-z", "--", *PACKAGE_FILES)
+    if records is None:
+        return None
+    entries = {}
+    for record in records.split(b"\0"):
+        if not record:
+            continue
+        attributes, name = record.split(b"\t", 1)
+        mode, object_id, stage = attributes.split()
+        if stage != b"0" or mode not in (b"100644", b"100755"):
+            return None
+        entries[os.fsdecode(name)] = object_id.decode("ascii")
+    return entries
+
+
+def selected_paths(invocation: Commit, tree: str) -> set[bytes] | None:
+    names = candidate_git(
+        invocation.directory, "ls-files", f"--with-tree={tree}", "--cached", "--full-name",
+        "--error-unmatch", "-v", "-z", "--", *invocation.paths,
+    )
+    if names is None:
+        return None
+    policy_paths = {os.fsencode(path) for path in PACKAGE_FILES}
+    selected = set()
+    for entry in names.split(b"\0"):
+        if not entry:
+            continue
+        status, name = entry.split(b" ", 1)
+        if name in policy_paths:
+            if status.upper() == b"S":
+                return None
+            selected.add(name)
+    return selected
+
+
+def commit_problems(package: pathlib.Path, invocation: Commit) -> list[str]:
+    """Judge one commit snapshot using the tree Git would use for unselected files."""
+    objects = None
+    tree = None
+    selected: set[bytes] = set()
+    if invocation.selection in ("index", "all"):
+        objects = index_objects(package)
+        if objects is None:
+            return []
+        if invocation.selection == "all":
+            names = candidate_git(package, "diff-files", "--name-only", "--no-renames", "-z", "--", *PACKAGE_FILES)
+            if names is None:
+                return []
+            selected = set(names.split(b"\0"))
+    else:
+        head = candidate_git(package, "rev-parse", "--verify", "HEAD^{tree}")
+        if head is None:
+            return []
+        tree = head.decode("ascii").strip()
+        if invocation.selection == "paths":
+            names = selected_paths(invocation, tree)
+            if names is None:
+                return []
+            selected = names
+
+    snapshots = {}
+    for name in PACKAGE_FILES:
+        if os.fsencode(name) in selected:
+            contents = candidate_worktree(package, name)
+        elif tree is not None:
+            contents = candidate_git(package, "show", f"{tree}:{name}")
+        elif objects is not None and name in objects:
+            contents = candidate_git(package, "cat-file", "blob", objects[name])
+        else:
+            return []
+        if contents is None:
+            return []
+        snapshots[name] = contents
+
+    with tempfile.TemporaryDirectory() as scratch:
+        candidate = pathlib.Path(scratch)
+        for name, contents in snapshots.items():
+            (candidate / name).write_bytes(contents)
+        location = {"index": "index", "all": "commit -a", "paths": "pathspec commit", "head": "HEAD"}[invocation.selection]
+        return evaluate(package, candidate / "CHANGELOG.md", candidate / "package.json", location)
+
+
 def mode(state_dir: pathlib.Path) -> str:
     if (state_dir / DISABLED_MARKER).exists():
         return "off"
@@ -285,19 +403,19 @@ def deny_output(payload: dict, text: str) -> dict:
 
 
 def gate_commit(payload: dict) -> dict | None:
+    if mode(state_directory()) != "enforce":
+        return None
     tool_input = payload.get("tool_input")
     command = str((tool_input or {}).get("command") or payload.get("command") or "")
-    if not command or not is_git_commit(command):
-        return None
     cwd = str(payload.get("cwd") or pathlib.Path.cwd())
-    problems: list[str] = []
-    for directory in commit_directories(command, cwd):
-        package = package_root(directory)
-        if package is not None:
-            problems.extend(problems_for(package))
-    if not problems:
+    invocation = commit_invocation(command, cwd)
+    if invocation is None:
         return None
-    if mode(state_directory()) != "enforce":
+    package = package_root(invocation.directory)
+    if package is None:
+        return None
+    problems = commit_problems(package, invocation)
+    if not problems:
         return None
     marker = state_directory() / DISABLED_MARKER
     text = "\n\n".join(problems + [f"False deny? `touch {marker}` stops this gate; report it so it is fixed."])

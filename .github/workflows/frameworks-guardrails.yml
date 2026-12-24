@@ -19,6 +19,8 @@ jobs:
       - name: Check out Frameworks and its recorded packages
         uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
           submodules: recursive
           persist-credentials: false
       - name: Set up Python
@@ -30,8 +32,21 @@ jobs:
           python3 -B Tools/lint-agent-guides.py --self-test
           python3 -B Tools/lint-agent-guides.py
           python3 -B Tools/verify-package-boundaries.py Packages/com.gamelovers.*
+          python3 -B Tools/rcr-anchor-check.py
+      - name: Check changed source and tooling
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python3 -B Tools/verify-changed-text.py --base "$PR_BASE_SHA" --head HEAD
+          python3 -B Tools/style-audit.py --base "$PR_BASE_SHA"
+          for script in Tools/*.sh; do bash -n "$script"; done
       - name: Exercise the verifiers against passing and failing inputs
         run: |
           python3 -B Tools/test-package-boundaries.py
           python3 -B Tools/test-unity-test-evidence.py
           python3 -B Tools/test-mobile-sample-catalog.py
+          python3 -B Tools/test-mobile-permission-contract.py
+          python3 -B Tools/test-changed-text.py
+          python3 -B Tools/test-style-audit-policy.py
+          python3 -B Tools/rcr-anchor-check.py --self-test
+          python3 -B Tools/check-package-version.py --self-test
