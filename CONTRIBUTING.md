@@ -1,63 +1,41 @@
-# Contributing
+# Contributing to GameLovers
 
-Thanks for helping improve GameLovers packages.
+Send package code, documentation and sample changes to the [package repository](README.md#choose-a-package). Send project settings, shared tools, CI and host documentation changes to Frameworks.
 
-This repository is a **Unity host project** that contains multiple UPM packages under `Packages/`, most of which are **git submodules**.
+## Open the host
 
-## Where to contribute
+Follow the [clone instructions](README.md#develop-in-frameworks). For an existing clone, run `git submodule update --init --recursive` before opening the project. Use the exact Editor in [ProjectVersion.txt](ProjectSettings/ProjectVersion.txt). The package minimum can be older.
 
-- **Package changes**: contribute to the package repository (preferred). In this host repo, packages are typically mounted at:
-  - `Packages/com.gamelovers.*`
-- **Host-project changes**: contribute here if the change is about:
-  - Unity project setup, sample scenes that live under `Assets/`, or project-level CI/docs
+The host uses URP. Keep packages other than UI Service independent of the render pipeline. Use C# 9, explicit namespaces and editor-only assemblies for Editor tooling. Keep player builds free of UnityEditor references.
 
-## Setup
+## Check your change
 
-### Clone with submodules
+| Change | Check |
+| --- | --- |
+| README or package metadata | Run `python3 -B Tools/verify-host-docs.py` with submodules initialized. |
+| Host or package structure | [Frameworks guardrails](.github/workflows/frameworks-guardrails.yml) checks guides, assembly boundaries, changed text and code style on PRs. |
+| Package PR | Run `bash Tools/check-package-pr.sh <package-root> <base-sha>` against the package’s PR base. |
+| Unity behavior | Close the Editor and run `Tools/test-all.sh batch` for EditMode and PlayMode. Inspect the XML reports under `.test-all/runs/`. |
+| Rendering, Addressables or samples | Run the interactive Editor check below and inspect the Game view. Reimport changed samples before testing. |
+| Installation or dependencies | Use the [compatibility runner](Tools/verify-unity-compatibility.sh) to test source and published installs in clean projects. |
+
+### Compare Editor and batch PlayMode results
+
+The scripts assume macOS and Unity Hub. Use one fresh run ID in the same shell and run the two halves serially.
+
+1. Run `export FRAMEWORKS_TEST_RUN_ID="local-$(date -u +%Y%m%dT%H%M%SZ)"` and then `Tools/test-all.sh editor`.
+2. Run all PlayMode tests in Test Runner, export a fresh XML file and run `Tools/test-all.sh editor-save /path/to/report.xml`.
+3. Close the Editor. Run `Tools/test-all.sh batch`, then `Tools/test-all.sh compare` without changing the project inputs.
+
+To check one package on an installed Editor, run the following with a fresh ID. The runner records source and published evidence separately under `.test-all/compatibility/`.
 
 ```bash
-git clone --recurse-submodules <repo-url>
+Tools/verify-unity-compatibility.sh --run-id "local-$(date -u +%Y%m%dT%H%M%SZ)" \
+  --package com.gamelovers.statechart --editor "$(awk '/^m_EditorVersion:/ {print $2}' ProjectSettings/ProjectVersion.txt)"
 ```
 
-If you already cloned:
+## Submit a pull request
 
-```bash
-git submodule update --init --recursive
-```
+Explain the motivation, changes and checks you ran. Include screenshots for visible changes. Update the package README, samples and changelog for user-facing changes. Keep contributor guidance aligned with workflow changes.
 
-### Unity version
-
-- Use **Unity 6000.0+** (see `ProjectSettings/ProjectVersion.txt`).
-
-## Coding standards
-
-- **C#**: C# 9.0
-- **Namespaces**: explicit namespaces (no global usings)
-- **Runtime vs Editor**:
-  - Runtime code must not reference `UnityEditor`
-  - Editor tooling must live under `Editor/` and Editor assemblies
-- **Async**: prefer UniTask for packages that use async flows
-
-## Documentation expectations
-
-- If you change behavior/public API, update:
-  - Package `README.md` (usage / examples)
-  - `CHANGELOG.md` (user-facing changes)
-  - Any package `AGENTS.md` guidance if architecture or workflows changed
-
-Root `README.md` should stay focused on **this host repo** and link out to package docs.
-
-## Pull requests
-
-- Keep PRs focused and small when possible.
-- Include:
-  - Motivation / context
-  - What changed
-  - How to validate (steps, tests, screenshots if UI/editor related)
-
-## Licensing
-
-- This repository is licensed per the root `LICENSE`.
-- Packages under `Packages/` may have their own licenses; those govern the package contents.
-
-
+See the [code of conduct](CODE_OF_CONDUCT.md) and [host license](LICENSE). Package licenses apply to their respective contents.
