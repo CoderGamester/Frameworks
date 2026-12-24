@@ -34,15 +34,16 @@ class FanOutGate(unittest.TestCase):
 
     def test_proven_refs_ignore_failed_runs_and_other_refs(self):
         runs = {"workflow_runs": [
-            {"conclusion": "success", "head_sha": "s1"},
-            {"conclusion": "failure", "head_sha": "s2"},
+            {"conclusion": "success", "head_sha": "s1", "id": 1, "run_attempt": 2},
+            {"conclusion": "failure", "head_sha": "s2", "id": 2, "run_attempt": 1},
         ]}
         bodies = {"s1": workflow_with(REF_A), "s2": workflow_with(REF_B)}
-        self.assertEqual(release.proven_tooling_refs(runs, bodies.get), {REF_A})
+        jobs = lambda run_id, attempt: {"jobs": [{"name": "preflight", "conclusion": "success"}]}
+        self.assertEqual(release.proven_tooling_refs(runs, bodies.get, jobs), {REF_A})
 
     def test_a_run_whose_workflow_pins_nothing_proves_nothing(self):
-        runs = {"workflow_runs": [{"conclusion": "success", "head_sha": "s1"}]}
-        self.assertEqual(release.proven_tooling_refs(runs, lambda sha: "jobs: {}\n"), set())
+        runs = {"workflow_runs": [{"conclusion": "success", "head_sha": "s1", "id": 1, "run_attempt": 2}]}
+        self.assertEqual(release.proven_tooling_refs(runs, lambda sha: "jobs: {}\n", lambda *_: {}), set())
 
 
 class FetchOnce(unittest.TestCase):

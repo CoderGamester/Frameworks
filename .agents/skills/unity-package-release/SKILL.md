@@ -215,7 +215,7 @@ It runs on every `pull_request` into `master`, checks out the package with
 `lfs: true` plus the shared tooling from `Frameworks`, and runs:
 
 ```bash
-release.py preflight-pr --path . --base origin/master --event "$GITHUB_EVENT_PATH"
+release.py preflight-pr --path . --base "$PR_BASE_SHA" --event "$GITHUB_EVENT_PATH"
 ```
 
 That is the package-local subset — `G7`, `G8`/`G9`, `G10`, `G11`, `G15`, `G17`, `G28` —
@@ -312,7 +312,7 @@ Backfill outcome: 8 leaking releases → 1 (`services 2.0.1`).
 - **`.attestation.p7m` in a file-list diff** is a packer artifact, not package content. `G24` excludes it; `G26` checks it separately.
 - **Unity `.meta` pollution.** The packer project lives in `~/Library/Caches`, outside any repo, precisely so a pack can't create `.meta` files in the host tree. `G25` asserts both working trees are unchanged after packing.
 - **`.github/` IS packed into the tarball.** The published `googlesheetimporter 0.7.2` asset still contains `package/.github/workflows/openai.yml`. Each package therefore lists `.github/` in its `.gitignore`, which the packer uses as its pack-ignore list; git keeps tracking the file, so `git add` needs `-f`. **Do not verify this on a copy with `.git` removed** — the packer behaves differently without a repo and will wrongly report `.github` as excluded. An earlier claim in this file was wrong for exactly that reason; root `AGENTS.md` states the general rule, and this bullet is its recorded instance.
-- **`G18` gates the fan-out.** Installing `release-preflight` into more than one package at a time — which the no-argument default does — requires that some package repository already show a green `release-preflight` run pinned to the same tooling ref. Install into one package, let a real `develop → master` PR exercise it, then fan out. The honest cost: a new tooling ref cannot fan out until one real run has passed. A single-package install is always allowed and is the deliberate override.
+- **`G18` gates the fan-out.** Installing `release-preflight` into more than one package at a time — which the no-argument default does — requires that some package repository already show a successful `preflight` job in the exact workflow run attempt pinned to the same tooling ref. Install into one package, let a real `develop → master` PR exercise it, then fan out. The honest cost: a new tooling ref cannot fan out until one real run has passed. A single-package install is always allowed and is the deliberate override.
 - **Unresolved git-lfs pointers.** A checkout without `git lfs pull` leaves ~130-byte stubs that the packer copies verbatim, so a consumer gets a 129-byte "audio file". `G28` refuses them in both the tarball and the PR checkout; the CI workflow uses `lfs: true` so the check also proves the objects are fetchable from the remote. `uiservice` shipped this way once — published 1.2.1 had real content, so it was a silent regression, not a long-standing gap.
 - **Case-only filename drift is invisible on macOS.** `statechart` tracked two `.meta` files with a capital `C` while their assets were lowercase; the case-insensitive filesystem hid it entirely, and it only surfaced during a repack. Renaming requires two steps (`git mv X tmp && git mv tmp x`) — a direct case-only `git mv` is a silent no-op. Check with a case-insensitive duplicate scan over `git ls-files`, not by looking at the working tree.
 

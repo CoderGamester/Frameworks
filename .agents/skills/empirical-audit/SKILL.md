@@ -23,7 +23,7 @@ an empty region. Only an experiment separates these.
 2. **Design a perturbation** that should change an observable. One change at a time.
 3. **Establish the baseline.** Green before you start, or you cannot read the result. The harness prints `baseline green: N test cases`; read N from that line rather than running the fixture again to count it.
 4. **Apply, observe, revert.** Record what actually happened, not what you predicted.
-5. **Assert restoration** — the source must be byte-identical afterwards, and the revert sits in a `finally` so a timeout, interrupt, or abort cannot leave production mutated.
+5. **Assert restoration.** Restore the source byte for byte and run the same cases again to verify they pass.
 
 > **A finding is not a finding until the perturbation has been observed to change the
 > outcome.** If you did not watch it change, you have a hypothesis. Write it down as one.
@@ -60,9 +60,18 @@ Spec shapes:
 { "mode": "EditMode", "filter": "<runner filter>",
   "mutations": [ { "test": "TestName", "fixture": "FooTest",
                    "file": "path/To/Foo.cs",
-                   "find": "<substring, must occur EXACTLY once>",
-                   "replace": "<mutated substring>" } ] }
+                   "find": "<substring, must occur exactly once>",
+                   "replace": "<mutated substring>",
+                   "failure_contains": "<distinct assertion diagnostic>" } ] }
 ```
+
+For new verified anchors, use a typed declaration and include the observed diagnostic. Example form
+
+```text
+// RCR: Foo.cs method:Foo.Go — change `return true;` to `return false;` → RED (Expected: True)
+```
+
+`Tools/rcr-anchor-check.py` verifies that the mutation matches one location inside the declaration.
 
 ## Harness contract
 
@@ -79,7 +88,7 @@ Every clause below exists because its absence produced a wrong answer:
 - **Verify each `find` occurs exactly once** before running — ambiguous anchors mutate the
   wrong site.
 - **Assert byte-identical restoration** of every touched file at the end, and compare `git status --porcelain` for those paths before and after — asked of the repository that owns each one, since a host `git` reports anything below a gitlink as clean.
-- **Subtract the baseline's failures** so a pre-existing red is never counted as a hit.
+- **Require an all-passing, non-empty baseline and restored run with matching case identities.** A verified RED matches an assertion diagnostic on the same baseline case. An exploratory mutation without `failure_contains` does not prove a specific assertion.
 - **Record which environment produced each result, and re-run where the observable can
   differ.** A perturbation's effect is only established in the environment you ran it in.
   For Unity that means batchmode and the Editor are separate runs: batchmode never

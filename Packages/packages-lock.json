@@ -26,15 +26,6 @@
         "com.unity.test-framework.performance": "3.5.0"
       }
     },
-    "com.gamelovers.googlesheetimporter": {
-      "version": "file:com.gamelovers.googlesheetimporter",
-      "depth": 0,
-      "source": "embedded",
-      "dependencies": {
-        "com.unity.nuget.newtonsoft-json": "2.0.0",
-        "com.gamelovers.gamedata": "1.0.0"
-      }
-    },
     "com.gamelovers.mobileservices": {
       "version": "file:com.gamelovers.mobileservices",
       "depth": 0,
@@ -57,12 +48,22 @@
         "com.unity.test-framework.performance": "3.5.0"
       }
     },
+    "com.gamelovers.spreadsheetimporter": {
+      "version": "file:com.gamelovers.spreadsheetimporter",
+      "depth": 0,
+      "source": "embedded",
+      "dependencies": {
+        "com.unity.nuget.newtonsoft-json": "2.0.0",
+        "com.gamelovers.gamedata": "1.1.0"
+      }
+    },
     "com.gamelovers.statechart": {
       "version": "file:com.gamelovers.statechart",
       "depth": 0,
       "source": "embedded",
       "dependencies": {
-        "com.cysharp.unitask": "2.5.10"
+        "com.cysharp.unitask": "2.5.11",
+        "com.unity.modules.uielements": "1.0.0"
       }
     },
     "com.gamelovers.uiservice": {

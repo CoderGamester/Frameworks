@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -16,15 +17,23 @@ internal static class MobileSamplesInputForUiVerifier
 	private const string EnabledEnvironmentVariable = "MOBILE_SAMPLES_VERIFY_INPUTFORUI";
 	private const string OutputEnvironmentVariable = "MOBILE_SAMPLES_VERIFY_OUTPUT";
 	private const string StartedSessionKey = "GameLovers.MobileSamples.InputForUI.Started";
+	private const string CompletedSessionKey = "GameLovers.MobileSamples.InputForUI.Completed";
 	private const string StartTimeSessionKey = "GameLovers.MobileSamples.InputForUI.StartTime";
+	private const string CurrentButtonClass = "sample-navigation-button--current";
+	private const string ExpectedProvider = "UnityEngine.InputSystem.Plugins.InputForUI.InputSystemProvider";
+	private const int OverviewPage = 0;
+	private const int HapticsPage = 1;
 	private const double TimeoutSeconds = 120d;
 
 	private static bool _readyWritten;
 	private static bool _screenshotRequested;
-	private static bool _completed;
+	private static bool _pointerDown;
+	private static bool _pointerUp;
 	private static int _screenshotFrame;
-	private static int _stableEditorTicks;
+	private static Button _observedButton;
 	private static string _sceneBeforeInput;
+	private static string _providerBeforeInput;
+	private static int _eventSystemsBeforeInput;
 
 	private static string OutputDirectory => Environment.GetEnvironmentVariable(OutputEnvironmentVariable) ?? string.Empty;
 	private static string ReadyPath => Path.Combine(OutputDirectory, "ready.txt");
@@ -33,88 +42,136 @@ internal static class MobileSamplesInputForUiVerifier
 
 	static MobileSamplesInputForUiVerifier()
 	{
-		if (Environment.GetEnvironmentVariable(EnabledEnvironmentVariable) != "1") return;
-
-		Directory.CreateDirectory(OutputDirectory);
-		EditorApplication.update -= Tick;
-		EditorApplication.update += Tick;
-	}
-
-	private static void StartWhenReady()
-	{
-		var overviewScene = ResolvePlayerScenePath();
-		if (EditorApplication.isCompiling || EditorApplication.isUpdating ||
-		    Type.GetType("GameLovers.MobileServices.Samples.MobileServicesPlayground.MobileServicesPlaygroundUI, GameLovers.MobileServices.Samples") == null ||
-		    string.IsNullOrEmpty(overviewScene))
+		if (Environment.GetEnvironmentVariable(EnabledEnvironmentVariable) != "1" ||
+		    SessionState.GetBool(CompletedSessionKey, false))
 		{
-			_stableEditorTicks = 0;
 			return;
 		}
 
-		_stableEditorTicks++;
-		if (_stableEditorTicks < 30) return;
+		if (string.IsNullOrEmpty(OutputDirectory))
+		{
+			Debug.LogError($"Set {OutputEnvironmentVariable} to a fresh evidence directory.");
+			return;
+		}
 
-		SessionState.SetBool(StartedSessionKey, true);
-		SessionState.SetString(StartTimeSessionKey, DateTime.UtcNow.Ticks.ToString());
-		EditorSceneManager.OpenScene(overviewScene, OpenSceneMode.Single);
-		EditorApplication.EnterPlaymode();
+		Directory.CreateDirectory(OutputDirectory);
+		if (File.Exists(ReadyPath) || File.Exists(ReportPath) || File.Exists(ScreenshotPath))
+		{
+			Debug.LogError($"The sample verification directory already contains evidence: {OutputDirectory}");
+			return;
+		}
+
+		if (string.IsNullOrEmpty(SessionState.GetString(StartTimeSessionKey, string.Empty)))
+		{
+			SessionState.SetString(StartTimeSessionKey, DateTime.UtcNow.Ticks.ToString());
+		}
+
+		EditorApplication.update += Tick;
 	}
 
-	private static string ResolvePlayerScenePath()
+	private static bool TryResolveScenePaths(out string overviewPath, out string hapticsPath)
 	{
+		overviewPath = null;
+		hapticsPath = null;
 		var guids = AssetDatabase.FindAssets("t:MobileServicesSampleBuildCatalogAsset");
-		if (guids.Length != 1) return null;
-		var catalogPath = AssetDatabase.GUIDToAssetPath(guids[0]);
-		var catalog = AssetDatabase.LoadAssetAtPath<ScriptableObject>(catalogPath);
-		if (catalog == null) return null;
-		var serialized = new SerializedObject(catalog);
-		var scene = serialized.FindProperty("_playerScene");
-		return scene == null || scene.objectReferenceValue == null ? null : AssetDatabase.GetAssetPath(scene.objectReferenceValue);
+		if (guids.Length != 1) return false;
+
+		var catalog = AssetDatabase.LoadAssetAtPath<ScriptableObject>(AssetDatabase.GUIDToAssetPath(guids[0]));
+		if (catalog == null) return false;
+
+		using var serialized = new SerializedObject(catalog);
+		var entries = serialized.FindProperty("_entries");
+		if (entries == null || !entries.isArray || entries.arraySize != 4) return false;
+
+		var paths = new string[entries.arraySize];
+		var seenPaths = new HashSet<string>(StringComparer.Ordinal);
+		for (var index = 0; index < paths.Length; index++)
+		{
+			var entry = entries.GetArrayElementAtIndex(index);
+			var page = entry.FindPropertyRelative("_page");
+			var scene = entry.FindPropertyRelative("_scene");
+			if (page == null || page.intValue != index || !(scene?.objectReferenceValue is SceneAsset asset)) return false;
+
+			var path = AssetDatabase.GetAssetPath(asset);
+			if (string.IsNullOrEmpty(path) || !seenPaths.Add(path)) return false;
+			paths[index] = path;
+		}
+
+		overviewPath = paths[OverviewPage];
+		hapticsPath = paths[HapticsPage];
+		return true;
 	}
 
 	private static void Tick()
 	{
-		if (_completed) return;
+		if (EditorApplication.isCompiling || EditorApplication.isUpdating ||
+		    !TryResolveScenePaths(out var overviewPath, out var hapticsPath))
+		{
+			FailIfTimedOut("The four distinct and ordered sample scenes could not be resolved from the imported catalog.");
+			return;
+		}
+
 		if (!SessionState.GetBool(StartedSessionKey, false) && !EditorApplication.isPlayingOrWillChangePlaymode)
 		{
-			StartWhenReady();
-			return;
-		}
-		if (!EditorApplication.isPlaying) return;
-
-		var document = UnityEngine.Object.FindAnyObjectByType<UIDocument>();
-		if (document == null || document.rootVisualElement.panel == null)
-		{
-			FailIfTimedOut("The Overview UIDocument did not become ready.");
+			EditorSceneManager.OpenScene(overviewPath, OpenSceneMode.Single);
+			SessionState.SetBool(StartedSessionKey, true);
+			EditorApplication.EnterPlaymode();
 			return;
 		}
 
-		var title = FirstLabel(document.rootVisualElement);
-		if (!_readyWritten && SceneManager.GetActiveScene().name == "MobileServicesSamples")
+		if (!EditorApplication.isPlaying)
 		{
-			var buttons = document.rootVisualElement.Query<Button>().ToList();
-			var haptics = document.rootVisualElement.Q<Button>("nav-haptics");
-			_sceneBeforeInput = SceneManager.GetActiveScene().name;
+			FailIfTimedOut("The Overview scene did not enter Play Mode.");
+			return;
+		}
+
+		var activeScene = SceneManager.GetActiveScene();
+		var document = UnityEngine.Object.FindObjectsByType<UIDocument>(FindObjectsSortMode.None)
+			.FirstOrDefault(candidate => candidate.gameObject.scene == activeScene);
+		var root = document?.rootVisualElement;
+		if (root?.panel == null)
+		{
+			FailIfTimedOut("The active sample scene's UIDocument did not attach to its panel.");
+			return;
+		}
+
+		var navigation = root.Q<VisualElement>("sample-navigation");
+		var button = navigation?.Query<Button>().ToList().FirstOrDefault(candidate => candidate.text == "Haptics");
+		var title = root.Q<Label>(className: "sample-title")?.text;
+
+		if (!_readyWritten)
+		{
+			if (activeScene.path != overviewPath || title != "Mobile Services Overview" ||
+			    button == null || !button.enabledInHierarchy || button.worldBound.width <= 0f || button.worldBound.height <= 0f)
+			{
+				FailIfTimedOut("The catalogued Overview scene did not show an enabled Haptics navigation button.");
+				return;
+			}
+
+			_observedButton = button;
+			button.RegisterCallback<PointerDownEvent>(ObservePointerDown, TrickleDown.TrickleDown);
+			button.RegisterCallback<PointerUpEvent>(ObservePointerUp, TrickleDown.TrickleDown);
+			_sceneBeforeInput = activeScene.path;
+			_providerBeforeInput = InputProviderName();
+			_eventSystemsBeforeInput = EventSystemCount();
 			WriteLines(ReadyPath, new[]
 			{
 				"editor=" + Application.unityVersion,
-				"scene=" + SceneManager.GetActiveScene().name,
+				"scene=" + _sceneBeforeInput,
 				"title=" + title,
-				"buttons=" + buttons.Count,
-				"hapticsBound=" + (haptics == null ? "missing" : haptics.worldBound.ToString()),
-				"inputProvider=" + InputProviderName(),
-				"eventSystems=" + EventSystemCount(),
+				"buttons=" + navigation.Query<Button>().ToList().Count,
+				"hapticsBound=" + button.worldBound,
+				"inputProvider=" + _providerBeforeInput,
+				"eventSystems=" + _eventSystemsBeforeInput,
 				"status=READY"
 			});
 			_readyWritten = true;
 		}
 
-		var hapticsPage = document.rootVisualElement.Q<VisualElement>("page-haptics");
-		var hapticsButton = document.rootVisualElement.Q<Button>("nav-haptics");
-		var hapticsSelected = hapticsButton != null && hapticsButton.ClassListContains("is-selected");
-		if (!hapticsSelected || hapticsPage == null || hapticsPage.resolvedStyle.display == DisplayStyle.None)
+		if (activeScene.path != hapticsPath || title != "Haptics Palette" ||
+		    button == null || !button.ClassListContains(CurrentButtonClass) || button.enabledInHierarchy)
 		{
-			FailIfTimedOut("Foreground input did not select the Haptics page in the resident shell.");
+			FailIfTimedOut("Foreground input did not open the catalogued Haptics scene and select its Haptics navigation button.");
 			return;
 		}
 
@@ -126,61 +183,77 @@ internal static class MobileSamplesInputForUiVerifier
 			return;
 		}
 
-		if (Time.frameCount - _screenshotFrame < 5 || !File.Exists(ScreenshotPath)) return;
+		var screenshot = new FileInfo(ScreenshotPath);
+		if (Time.frameCount - _screenshotFrame < 5 || !screenshot.Exists || screenshot.Length == 0)
+		{
+			FailIfTimedOut("Unity did not write the Haptics screenshot.");
+			return;
+		}
 
-		var screenshotBytes = new FileInfo(ScreenshotPath).Length;
 		var eventSystems = EventSystemCount();
 		var provider = InputProviderName();
-		var sceneAfterInput = SceneManager.GetActiveScene().name;
-		var passed = _readyWritten && title == "Haptics Palette" && sceneAfterInput == _sceneBeforeInput && eventSystems == 0 &&
-		             provider == "UnityEngine.InputSystem.Plugins.InputForUI.InputSystemProvider" && screenshotBytes > 0;
+		var passed = _pointerUp && _sceneBeforeInput != activeScene.path &&
+		             _eventSystemsBeforeInput == 0 && eventSystems == 0 &&
+		             _providerBeforeInput == ExpectedProvider && provider == ExpectedProvider;
 		WriteLines(ReportPath, new[]
 		{
 			"editor=" + Application.unityVersion,
-			"interaction=foreground-mouse-click-resident-tab",
+			"interaction=foreground-mouse-click-haptics-navigation",
 			"sceneBeforeInput=" + _sceneBeforeInput,
-			"sceneAfterInput=" + sceneAfterInput,
-			"selectedTab=" + (hapticsSelected ? "Haptics" : "missing"),
+			"sceneAfterInput=" + activeScene.path,
+			"pointerDown=" + _pointerDown,
+			"pointerUp=" + _pointerUp,
+			"selectedTab=Haptics",
 			"title=" + title,
+			"inputProviderBefore=" + _providerBeforeInput,
 			"inputProvider=" + provider,
+			"eventSystemsBefore=" + _eventSystemsBeforeInput,
 			"eventSystems=" + eventSystems,
-			"screenshotBytes=" + screenshotBytes,
+			"screenshotBytes=" + screenshot.Length,
 			"result=" + (passed ? "PASS" : "FAIL")
 		});
 		Complete();
 	}
 
-	private static string FirstLabel(VisualElement root)
+	private static void ObservePointerDown(PointerDownEvent evt)
 	{
-		return root.Query<Label>().ToList().Select(label => label.text)
-			.FirstOrDefault(text => !string.IsNullOrEmpty(text)) ?? "none";
+		_pointerDown = evt.button == 0 && evt.pointerType == UnityEngine.UIElements.PointerType.mouse;
+	}
+
+	private static void ObservePointerUp(PointerUpEvent evt)
+	{
+		_pointerUp = _pointerDown && evt.button == 0 && evt.pointerType == UnityEngine.UIElements.PointerType.mouse;
 	}
 
 	private static int EventSystemCount()
 	{
 		return UnityEngine.Object.FindObjectsByType<MonoBehaviour>(FindObjectsInactive.Include, FindObjectsSortMode.None)
-			.Count(component => component != null && component.GetType().FullName == "UnityEngine.EventSystems.EventSystem");
+			.Count(component => component != null && IsEventSystem(component.GetType()));
+	}
+
+	private static bool IsEventSystem(Type type)
+	{
+		for (var current = type; current != null; current = current.BaseType)
+		{
+			if (current.FullName == "UnityEngine.EventSystems.EventSystem") return true;
+		}
+
+		return false;
 	}
 
 	private static string InputProviderName()
 	{
-		var assemblies = AppDomain.CurrentDomain.GetAssemblies();
-		var eventProviderType = assemblies
-			.Select(assembly => assembly.GetType("UnityEngine.InputForUI.EventProvider"))
-			.FirstOrDefault(type => type != null);
-		var provider = eventProviderType?.GetProperty("provider")?.GetValue(null);
-		if (provider != null) return provider.GetType().FullName;
-
-		// Unity 6000.0 exposes EventProvider differently from later streams. The provider
-		// assembly/type plus a committed foreground click with no EventSystem proves the same path.
-		return assemblies
-			.Select(assembly => assembly.GetType("UnityEngine.InputSystem.Plugins.InputForUI.InputSystemProvider"))
-			.FirstOrDefault(type => type != null)?.FullName ?? "none";
+		var eventProviderType = Type.GetType("UnityEngine.InputForUI.EventProvider, UnityEngine.InputForUIModule");
+		const BindingFlags flags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+		// Unity 6000.0 lacks the provider property but exposes the same active instance through s_impl.
+		var provider = eventProviderType?.GetProperty("provider", flags)?.GetValue(null) ??
+		               eventProviderType?.GetField("s_impl", flags)?.GetValue(null);
+		return provider?.GetType().FullName ?? "unknown";
 	}
 
 	private static void FailIfTimedOut(string reason)
 	{
-		if (!long.TryParse(SessionState.GetString(StartTimeSessionKey, "0"), out var ticks)) return;
+		if (!long.TryParse(SessionState.GetString(StartTimeSessionKey, string.Empty), out var ticks)) return;
 		if ((DateTime.UtcNow - new DateTime(ticks, DateTimeKind.Utc)).TotalSeconds < TimeoutSeconds) return;
 
 		WriteLines(ReportPath, new[]
@@ -194,14 +267,16 @@ internal static class MobileSamplesInputForUiVerifier
 
 	private static void WriteLines(string path, IEnumerable<string> lines)
 	{
-		File.WriteAllLines(path, lines);
+		using var stream = new FileStream(path, FileMode.CreateNew);
+		using var writer = new StreamWriter(stream);
+		foreach (var line in lines) writer.WriteLine(line);
 	}
 
 	private static void Complete()
 	{
-		_completed = true;
-		SessionState.EraseBool(StartedSessionKey);
-		SessionState.EraseString(StartTimeSessionKey);
+		SessionState.SetBool(CompletedSessionKey, true);
+		_observedButton?.UnregisterCallback<PointerDownEvent>(ObservePointerDown, TrickleDown.TrickleDown);
+		_observedButton?.UnregisterCallback<PointerUpEvent>(ObservePointerUp, TrickleDown.TrickleDown);
 		EditorApplication.update -= Tick;
 	}
 }

@@ -1,0 +1,57 @@
+name: Frameworks guardrails
+
+on:
+  pull_request:
+    branches: [develop, master, 'guardrails/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: frameworks-guardrails-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  frameworks-guardrails:
+    name: Frameworks guardrails
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out Frameworks and its recorded packages
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Check the package catalog, samples and Unity versions
+        run: |
+          python3 -B Tools/test-host-docs.py
+          python3 -B Tools/verify-host-docs.py
+      - name: Check guide structure and package boundaries
+        run: |
+          python3 -B Tools/lint-agent-guides.py --self-test
+          python3 -B Tools/lint-agent-guides.py
+          python3 -B Tools/verify-package-boundaries.py Packages/com.gamelovers.*
+          python3 -B Tools/rcr-anchor-check.py
+      - name: Check changed source and tooling
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python3 -B Tools/verify-changed-text.py --base "$PR_BASE_SHA" --head HEAD
+          python3 -B Tools/style-audit.py --base "$PR_BASE_SHA"
+          for script in Tools/*.sh; do bash -n "$script"; done
+      - name: Exercise the verifiers against passing and failing inputs
+        run: |
+          python3 -B Tools/test-package-boundaries.py
+          python3 -B Tools/test-package-readme.py
+          python3 -B Tools/test-unity-test-evidence.py
+          python3 -B Tools/test-mobile-sample-catalog.py
+          python3 -B Tools/test-mobile-permission-contract.py
+          python3 -B Tools/test-changed-text.py
+          python3 -B Tools/test-style-audit-policy.py
+          python3 -B Tools/rcr-anchor-check.py --self-test
+          python3 -B Tools/check-package-version.py --self-test
