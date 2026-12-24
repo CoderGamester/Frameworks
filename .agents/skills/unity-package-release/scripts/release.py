@@ -1816,6 +1816,37 @@ def cmd_preflight(args) -> int:
     return 0
 
 
+def preflight_pr_revisions(path: pathlib.Path, base_ref: str, event_file: str | None) -> tuple[str, str, dict | None]:
+    """Bind the gate to the two commits in the GitHub pull request event."""
+    if pathlib.Path(git(path, "rev-parse", "--show-toplevel")).resolve() != path:
+        raise Fail(f"preflight-pr requires the package checkout root: {path}")
+    base = git(path, "rev-parse", "--verify", "--end-of-options", f"{base_ref}^{{commit}}")
+    head = git(path, "rev-parse", "--verify", "HEAD^{commit}")
+    pr = None
+    if event_file:
+        try:
+            event = json.loads(pathlib.Path(event_file).read_text(encoding="utf-8"))
+            pr = event["pull_request"]
+            event_base = pr["base"]["sha"]
+            event_head = pr["head"]["sha"]
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise Fail(f"G17: could not read pull-request revisions from {event_file}: {exc}") from exc
+        if not all(isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (event_base, event_head)):
+            raise Fail("G17: pull-request base and head must be full commit SHAs")
+        if base != event_base or head != event_head:
+            raise Fail(
+                f"G17: checkout has base {base} and head {head}. "
+                f"The event requires base {event_base} and head {event_head}."
+            )
+
+    for name in ("package.json", "CHANGELOG.md"):
+        expected = git(path, "rev-parse", "--verify", f"{head}:{name}")
+        actual = git(path, "hash-object", f"--path={name}", "--", name)
+        if expected != actual:
+            raise Fail(f"G15: working-tree {name} differs from pull-request head {head}")
+    return base, head, pr
+
+
 def cmd_preflight_pr(args) -> int:
     """Package-local gates only, for a CI check on a develop->master PR.
 
@@ -1826,21 +1857,22 @@ def cmd_preflight_pr(args) -> int:
     the local `preflight`, which runs before packing.
     """
     path = pathlib.Path(args.path).resolve()
+    base, head, pr = preflight_pr_revisions(path, args.base, args.event)
     manifest_file = path / "package.json"
-    if not manifest_file.is_file():
-        raise Fail(f"no package.json at {path}")
-
-    manifest = json.loads(manifest_file.read_text(encoding="utf-8-sig"))
-    pkg_id, version = manifest.get("name"), manifest.get("version")
+    try:
+        manifest = json.loads(manifest_file.read_text(encoding="utf-8-sig"))
+        base_manifest = json.loads(git_bytes(path, "show", f"{base}:package.json").decode("utf-8-sig"))
+        pkg_id, version = manifest["name"], manifest["version"]
+        base_version = base_manifest["version"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise Fail(f"G7: could not read the package versions at head {head} and base {base}: {exc}") from exc
     changelog_file = path / "CHANGELOG.md"
-    print(f"preflight-pr: {pkg_id} {version}  (base {args.base})")
+    print(f"preflight-pr: {pkg_id} {version}  (base {base}, head {head})")
 
-    if not SEMVER_RE.match(version or ""):
-        raise Fail(
-            f"G7: version {version!r} is not bare X.Y.Z. Every historical tag is bare "
-            f"SemVer -- no v-prefix, no prerelease suffix."
-        )
-    ok(f"G7  version {version} is bare SemVer")
+    for revision, candidate in (("head", version), ("base", base_version)):
+        if not isinstance(candidate, str) or not SEMVER_RE.fullmatch(candidate):
+            raise Fail(f"G7: {revision} version {candidate!r} is not bare X.Y.Z")
+    ok(f"G7  head {version} and base {base_version} are bare SemVer")
 
     if not changelog_file.is_file():
         raise Fail(f"G8: no CHANGELOG.md at {path}")
@@ -1869,16 +1901,12 @@ def cmd_preflight_pr(args) -> int:
         )
     ok("G28 no unresolved git-lfs pointers")
 
-    base_manifest = run(["git", "-C", str(path), "show", f"{args.base}:package.json"], check=False)
-    if not base_manifest:
-        warn(f"G11/G15 skipped: could not read {args.base}:package.json")
-        print(f"\npreflight-pr PASSED for {pkg_id} {version}")
-        return 0
-
-    base_version = json.loads(base_manifest).get("version")
-    changed = run(
-        ["git", "-C", str(path), "diff", "--name-only", f"{args.base}...HEAD"], check=False
-    ).splitlines()
+    changed = {
+        os.fsdecode(name)
+        for name in git_bytes(path, "diff", "--name-only", "--no-renames", "-z", f"{base}...{head}", "--").split(b"\0")
+        if name
+    }
+    note(f"PR diff contains {len(changed)} changed paths")
 
     # Not every develop->master PR is a release. A CI- or docs-only PR leaves the
     # version untouched, and holding it to the release gates would fail it for the
@@ -1896,9 +1924,9 @@ def cmd_preflight_pr(args) -> int:
         print(f"\npreflight-pr PASSED for {pkg_id} {version} (non-release PR)")
         return 0
 
-    if changelog.semver(base_version) and changelog.semver(version) < changelog.semver(base_version):
-        raise Fail(f"G11: version {version} goes BACKWARDS from {args.base}'s {base_version}.")
-    ok(f"G11 {version} advances past {args.base}'s {base_version}")
+    if changelog.semver(version) <= changelog.semver(base_version):
+        raise Fail(f"G11: version {version} must advance past base version {base_version}")
+    ok(f"G11 {version} advances past base version {base_version}")
 
     missing = [n for n in ("package.json", "CHANGELOG.md") if n not in changed]
     if missing:
@@ -1908,21 +1936,14 @@ def cmd_preflight_pr(args) -> int:
         )
     ok("G15 diff touches package.json and CHANGELOG.md")
 
-    if args.event:
-        try:
-            event = json.loads(pathlib.Path(args.event).read_text(encoding="utf-8"))
-            pr = event["pull_request"]
-            validate_release_pr_metadata(
-                version,
-                section["body"],
-                pr.get("title") or "",
-                pr.get("body") or "",
-            )
-        except (OSError, json.JSONDecodeError, KeyError, TypeError) as exc:
-            raise Fail(f"G17: could not read pull-request metadata from {args.event}: {exc}") from exc
-        ok("G17 PR title and body exactly match the release standard")
-    else:
-        note("G17 skipped: no --event pull-request payload was supplied")
+    if pr is None:
+        raise Fail("G17: a version-changing pull request requires --event with GitHub PR metadata")
+    title = pr.get("title")
+    body = pr.get("body")
+    if not isinstance(title, str) or (body is not None and not isinstance(body, str)):
+        raise Fail("G17: invalid pull-request title or body")
+    validate_release_pr_metadata(version, section["body"], title, body or "")
+    ok("G17 PR title and body exactly match the release standard")
 
     print(f"\npreflight-pr PASSED for {pkg_id} {version}")
     return 0
@@ -2158,20 +2179,32 @@ def release_asset(workdir: pathlib.Path, download) -> pathlib.Path | None:
 TOOLING_REF_LINE = re.compile(r"^\s*ref:\s*([0-9a-f]{40})\s*$", re.MULTILINE)
 
 
-def proven_tooling_refs(runs: dict, workflow_at) -> set[str]:
-    """Tooling refs that a SUCCESSFUL release-preflight run actually executed.
-
-    The ref is read from the workflow file at that run's own head, because the ref is what the
-    workflow pins and a later edit would otherwise let an unrun ref inherit an older run's proof.
-    """
+def proven_tooling_refs(runs: dict, workflow_at, jobs_at) -> set[str]:
+    """Collect pins only from runs whose preflight job actually passed."""
     refs: set[str] = set()
     for entry in runs.get("workflow_runs", []):
-        if entry.get("conclusion") != "success":
+        run_id = entry.get("id")
+        attempt = entry.get("run_attempt")
+        head = entry.get("head_sha")
+        if entry.get("conclusion") != "success" or not run_id or not attempt or not head:
             continue
-        match = TOOLING_REF_LINE.search(workflow_at(entry.get("head_sha", "")) or "")
-        if match:
-            refs.add(match.group(1))
+        match = TOOLING_REF_LINE.search(workflow_at(head) or "")
+        if not match or match[1] in refs:
+            continue
+        jobs = jobs_at(run_id, attempt).get("jobs", [])
+        if any(job.get("name") == "preflight" and job.get("conclusion") == "success" for job in jobs):
+            refs.add(match[1])
     return refs
+
+
+def preflight_job_results(repository: str, run_id: int, attempt: int) -> dict:
+    """Get jobs for the exact run attempt that supplied the workflow head."""
+    raw = gh(["api", f"repos/{repository}/actions/runs/{run_id}/attempts/{attempt}/jobs"], check=False)
+    try:
+        result = json.loads(raw)
+    except ValueError:
+        return {}
+    return result if isinstance(result, dict) else {}
 
 
 def assert_fan_out_proven(targets: list[str], tooling_ref: str, proven: set[str]) -> None:
@@ -2227,6 +2260,7 @@ def cmd_install_preflight(args) -> int:
                 lambda sha, owner=probe: git(
                     owner.path, "show", f"{sha}:.github/workflows/release-preflight.yml", check=False
                 ),
+                lambda run_id, attempt, owner=probe: preflight_job_results(owner.repo, run_id, attempt),
             )
         assert_fan_out_proven(targets, tooling_ref, proven)
         ok(f"G18 tooling ref {tooling_ref[:12]} has a green release-preflight run")
@@ -2397,7 +2431,7 @@ def main(argv: list[str]) -> int:
     p = sub.add_parser("preflight-pr")
     p.add_argument("--path", default=".", help="package directory (standalone checkout)")
     p.add_argument("--base", default="origin/master", help="base ref of the PR")
-    p.add_argument("--event", help="GitHub pull_request event JSON for G17 title/body checks")
+    p.add_argument("--event", help="GitHub pull_request event JSON (required for release PRs)")
     p.set_defaults(fn=cmd_preflight_pr)
     p = sub.add_parser("pack")
     p.add_argument("package")

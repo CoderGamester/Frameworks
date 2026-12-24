@@ -15,9 +15,9 @@ This repository is a Unity 6 host used to develop and validate GameLovers UPM pa
 - Unity: 6000.0 or newer. C#: C# 9 with explicit namespaces; no file-scoped namespaces or global usings.
 - The host project is URP-only, using `Assets/Settings/URP-Mobile.asset` and `URP-Mobile_Renderer.asset` in Linear color space.
 - Only `com.gamelovers.uiservice` is URP-dependent. GameData, Services, Statechart, SpreadsheetImporter, and MobileServices must remain render-pipeline-neutral unless their production code gains a justified rendering dependency.
-- Runtime assemblies must not reference `UnityEditor`. Editor code belongs under `Editor/` and in editor-only assemblies.
+- Player builds must have no `UnityEditor` dependency. Put Editor tooling in editor-only assemblies. Keep engine-required Editor hooks in runtime source behind an explicit Editor compilation boundary.
 - Asmdef references are not transitive. Any assembly that consumes a type exposed by another assembly's API must reference the owning assembly directly.
-- An asmdef assembly cannot reference `Assembly-CSharp`, or vice versa. If sample Editor code uses sample runtime types, the sample runtime needs its own asmdef and the Editor asmdef must reference it. Add direct references for third-party types exposed through inherited or generic API shapes.
+- A custom asmdef cannot reference the predefined `Assembly-CSharp` assembly. Predefined assemblies can use auto-referenced custom assemblies. Sample Editor asmdefs reference their own sample runtime asmdefs directly when using those types.
 - A `CS0012` dependency follows the assembly that owns a referenced base class. A static call on a type derived from an external base can still require that external assembly. Declare honest dependencies; do not move code merely to keep an asmdef artificially dependency-free.
 - Use conditional compilation only at real platform/API boundaries. Keep shared validation, ownership, state transitions, and public contracts outside repeated `UNITY_EDITOR` or platform branches.
 
@@ -67,7 +67,7 @@ This repository is a Unity 6 host used to develop and validate GameLovers UPM pa
 - A claim that Unity does or does not auto-generate an asset is proven by locating the generating code in the installed Editor or package source, or by exercising the generating trigger itself. An Editor open proves only what that open does.
 - A launcher, harness, or workflow gate is proven by one real invocation that produces its report artifact in the environment that will run it — one real package repository before a six-package fan-out — against every input shape it will meet. Argv self-tests prove command construction only, and no dispatch or multi-repository install happens before that run passes.
 - When a fresh probe contradicts a fact recorded in a commit message, log, or skill, the contradiction is the finding: re-run both on the same real checkout with `.git`, `.meta`, and LFS state intact before acting on either. A packer, importer, or git-aware tool run on a stripped copy is a different tool, and a passing positive control does not repair an environment mismatch; `unity-package-release` records the `.github/` packing instance.
-- Batchmode and Editor PlayMode results can target the same persistent path. Snapshot the Editor artifact before batchmode and require distinct start times and matching content-based source ids before comparing them.
+- Use the same fresh `FRAMEWORKS_TEST_RUN_ID` for `Tools/test-all.sh editor`, `editor-save <exported report>`, `batch`, and `compare`. Export the interactive PlayMode result and save it before batchmode. The tool verifies expected assemblies, timestamps, Unity process identity, and matching project inputs.
 - Before implementing a Unity feature, check in order whether it is already an authorable serialized property, a pipeline-provided feature, or a newer native engine capability.
 
 ## Dependencies, compatibility, and samples
@@ -102,16 +102,10 @@ This repository is a Unity 6 host used to develop and validate GameLovers UPM pa
 
 ### XML documentation
 
-- Never add XML documentation to private members or private/nested-private types, constructors of any access, generated code, tests, or sample driver classes.
-- Accessibility is effective, not merely declared. Members of an internal type are internal; members of a private nested type are private even when declared public or override.
-- Document public, protected, and internal types and their non-private methods, properties, events, and fields.
-- Put the documentation block above the full attribute run, never between an attribute and its declaration.
-- Properties, events, and fields use a one-line summary only when the entire indented line fits within 120 columns; otherwise use a wrapped summary block.
-- Public consumer-facing methods and types always use a multi-line summary block. Internal and Editor-only methods/types use a concise one-sentence summary, wrapped only when needed for the 120-column limit. Sample drivers are exempt; if a sample intentionally documents a reusable non-driver helper, use the same concise tier.
-- Enum values use an inline `//` comment on the declaration line, not an XML summary above the value.
-- Use `remarks` only for non-obvious durable behavior or invariants, not the current call graph.
-- Use `param`, `returns`, `typeparam`, and `exception` on the consumer-facing contract: the interface declaration or a public type with no interface to inherit from. Do not add those tags to internal, Editor-only, or private implementation code; `paramref` inside a summary is fine.
-- Use `inheritdoc` for interface implementations and overrides only after confirming the inherited declaration has documentation. A type implementing a documented interface may use a single-line `inheritdoc`.
+- Describe the contract callers need for public and protected types, methods, properties, events, and extension points, including supported Editor APIs. Document fields, enum values, and public constructors when their meaning, units, defaults, or ownership need explanation.
+- Document internal APIs when a caller needs a non-obvious shared contract. Keep private and effectively private declarations free of XML. Tests, generated code, and sample drivers need no XML summaries.
+- Put XML above attributes. Prefer a short summary and add tags for behavior the signature cannot express. Place shared documentation on the interface or base class and use `inheritdoc` when it resolves to that contract. Wrap for readability.
+- Run `python3 Tools/style-audit.py` for the mechanical checks. Review the content of consumer contracts during API review.
 
 ### Member ordering
 
