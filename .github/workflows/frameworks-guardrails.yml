@@ -43,6 +43,7 @@ jobs:
       - name: Exercise the verifiers against passing and failing inputs
         run: |
           python3 -B Tools/test-package-boundaries.py
+          python3 -B Tools/test-package-readme.py
           python3 -B Tools/test-unity-test-evidence.py
           python3 -B Tools/test-mobile-sample-catalog.py
           python3 -B Tools/test-mobile-permission-contract.py

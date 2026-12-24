@@ -7,39 +7,16 @@ import argparse
 import json
 import re
 import subprocess
+import sys
 import tempfile
-import urllib.parse
 from pathlib import Path
 from typing import Optional
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "Tools"))
+from package_readme import check_links
 
-LINK = re.compile(r"(?<!!)\[[^\]]*\]\(([^)]+)\)")
-HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$", re.MULTILINE)
 UNITY_VERSION = re.compile(r"\bUnity(?:\s+version)?\s+\d", re.IGNORECASE)
-
-
-def slug(text: str) -> str:
-    text = text.strip().lower()
-    text = re.sub(r"[^\w\- ]", "", text, flags=re.UNICODE)
-    return re.sub(r"[ ]+", "-", text)
-
-
-def anchors(markdown: str) -> set[str]:
-    counts: dict[str, int] = {}
-    result: set[str] = set()
-    for heading in HEADING.findall(markdown):
-        base = slug(heading)
-        index = counts.get(base, 0)
-        counts[base] = index + 1
-        result.add(base if index == 0 else f"{base}-{index}")
-    return result
-
-
-def link_target(raw: str) -> str:
-    raw = raw.strip()
-    if raw.startswith("<") and ">" in raw:
-        return raw[1 : raw.index(">")]
-    return raw.split(maxsplit=1)[0]
 
 
 def check_package(package: Path, base: Optional[str] = None) -> list[str]:
@@ -71,29 +48,7 @@ def check_package(package: Path, base: Optional[str] = None) -> list[str]:
         elif not (sample_root / "README.md").is_file():
             errors.append(f"{sample_root}: declared sample has no canonical README.md")
 
-    markdown_files = sorted(package.rglob("*.md"))
-    markdown_anchors: dict[Path, set[str]] = {}
-    for path in markdown_files:
-        text = path.read_text(encoding="utf-8-sig")
-        markdown_anchors[path.resolve()] = anchors(text)
-        for raw in LINK.findall(text):
-            target = urllib.parse.unquote(link_target(raw))
-            if not target or target.startswith(("http://", "https://", "mailto:")):
-                continue
-            if any(marker in target for marker in ("<", ">", "{", "}")):
-                continue
-            file_part, _, fragment = target.partition("#")
-            destination = (path.parent / file_part).resolve() if file_part else path.resolve()
-            if file_part and not destination.exists():
-                errors.append(f"{path}: broken link {target!r}")
-                continue
-            if fragment and destination.suffix.lower() == ".md" and destination.is_file():
-                target_anchors = markdown_anchors.get(destination)
-                if target_anchors is None:
-                    target_anchors = anchors(destination.read_text(encoding="utf-8-sig"))
-                    markdown_anchors[destination] = target_anchors
-                if fragment.lower() not in target_anchors:
-                    errors.append(f"{path}: missing heading anchor {target!r}")
+    errors.extend(check_links(sorted(package.rglob("*.md"))))
 
     samples_root = package / "Samples~"
     if samples_root.is_dir() and (package / ".git").exists():

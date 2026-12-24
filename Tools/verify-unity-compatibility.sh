@@ -56,9 +56,12 @@ mkdir "$evidence_root" || exit 2
 
 manifest_for() {
   local package=$1 output=$2 mode=$3
-  python3 - "$package" "$output" "$mode" "$repo_root" <<'PY'
-import json, pathlib, re, subprocess, sys
+  python3 -B - "$package" "$output" "$mode" "$repo_root" <<'PY'
+import json, pathlib, subprocess, sys
 package, output, mode, root = sys.argv[1:]
+sys.path.insert(0, str(pathlib.Path(root) / "Tools"))
+from package_readme import check_git_revision, install_manifest
+
 package_root = pathlib.Path(root) / "Packages" / package
 if mode == "source":
     readme = (package_root / "README.md").read_text(encoding="utf-8-sig")
@@ -66,20 +69,14 @@ else:
     gitlink = subprocess.check_output(["git", "-C", root, "rev-parse", f"HEAD:Packages/{package}"], text=True).strip()
     readme = subprocess.check_output(["git", "-C", str(package_root), "show", f"{gitlink}:README.md"]).decode("utf-8-sig")
     print(f"Install README from {package}@{gitlink}")
-section = re.search(r"^## Install\b[^\n]*\n(.*?)(?=^## |\Z)", readme, re.M | re.S)
-manifests = []
-if section:
-    for block in re.findall(r"^```json\s*\n(.*?)^```\s*$", section[1], re.M | re.S):
-        manifest = json.loads(block)
-        if package in manifest.get("dependencies", {}):
-            manifests.append(manifest)
-if len(manifests) != 1:
-    sys.exit(f"{package}: expected one package manifest in the README install section, found {len(manifests)}")
-manifest = manifests[0]
-if mode == "source":
-    manifest["dependencies"][package] = f"file:{package_root.as_posix()}"
-elif not re.fullmatch(r"(?:https://|ssh://|git@)[^\s#]+#[^\s#]+", manifest["dependencies"][package]):
-    sys.exit(f"{package}: expected a Git URL with an explicit revision in the published manifest")
+try:
+    manifest = install_manifest(readme, package)
+    if mode == "source":
+        manifest["dependencies"][package] = f"file:{package_root.as_posix()}"
+    else:
+        check_git_revision(manifest["dependencies"][package], package)
+except ValueError as error:
+    sys.exit(str(error))
 with open(output, "w", encoding="utf-8") as handle:
     json.dump(manifest, handle, indent=2)
     handle.write("\n")
