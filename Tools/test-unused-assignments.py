@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Verify the IDE0059 gate against isolated Git history and the SDK analyzer."""
 
+from collections import Counter
+import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -10,6 +13,7 @@ import unittest
 
 
 CHECKER = Path(__file__).with_name("check-unused-assignments.py").resolve()
+REGRESSION_CASES = CHECKER.parent / "UnusedAssignments" / "regression-cases.json"
 SOURCE_PATH = "Runtime/Sample State.cs"
 BASELINE = """internal sealed class Calculator
 {
@@ -81,6 +85,29 @@ class UnusedAssignmentGateTests(unittest.TestCase):
         self.record("Shift source and edit the live assignment", SOURCE_PATH)
 
         self.check(base)
+
+    def test_member_identity_regressions(self):
+        cases = json.loads(REGRESSION_CASES.read_text(encoding="utf-8"))
+        paths = [f"Runtime/{case['name']}.cs" for case in cases]
+        for path, case in zip(paths, cases):
+            self.write(path, case["before"])
+        base = self.record("Record assignment regression baselines", *paths)
+
+        for path, case in zip(paths, cases):
+            self.write(path, case["after"])
+        self.record("Apply assignment regression candidates", *paths)
+
+        details = self.check(base, expected=1)
+        reported = Counter(re.findall(r"^(.+):[0-9]+: IDE0059:", details, re.MULTILINE))
+        expected = {path: case["new"] for path, case in zip(paths, cases) if case["new"]}
+        with self.subTest("new findings by path"):
+            self.assertEqual(expected, reported, details)
+        with self.subTest("comparison totals"):
+            existing = sum(case["existing"] for case in cases)
+            self.assertIn(
+                f"IDE0059: {sum(expected.values())} new, {existing} existing across {len(paths)} changed C# files.",
+                details,
+            )
 
     def test_new_assignment_fails_without_reporting_the_shifted_base_violation(self):
         base = self.baseline()

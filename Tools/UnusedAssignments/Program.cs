@@ -98,7 +98,7 @@ internal static class Program
                 var assignment = node.AncestorsAndSelf().FirstOrDefault(candidate =>
                     candidate is VariableDeclaratorSyntax or AssignmentExpressionSyntax or ArgumentSyntax or StatementSyntax) ?? node;
                 var scope = node.Ancestors().Reverse().Select(DeclarationName).Where(name => name != null);
-                var key = string.Join("/", scope) + "|" + string.Join(" ", assignment.DescendantTokens().Select(token => token.Text));
+                var key = string.Join("/", scope) + "|" + TokenText(assignment);
                 var line = tree.GetLineSpan(span).StartLinePosition.Line + 1;
                 findings.TryAdd(span.Start, new Finding(key, line, diagnostic.GetMessage()));
             }
@@ -109,16 +109,32 @@ internal static class Program
 
     private static string DeclarationName(SyntaxNode node) => node switch
     {
-        NamespaceDeclarationSyntax declaration => declaration.Name.ToString(),
-        TypeDeclarationSyntax declaration => declaration.Identifier.ValueText,
-        MethodDeclarationSyntax method => method.Identifier.ValueText + ParameterTypes(method.ParameterList),
+        BaseNamespaceDeclarationSyntax declaration => TokenText(declaration.Name),
+        TypeDeclarationSyntax type => $"{type.Identifier.ValueText}#{type.Arity}",
+        MethodDeclarationSyntax method =>
+            TokenText(method.ExplicitInterfaceSpecifier) + $"{method.Identifier.ValueText}#{method.Arity}{ParameterTypes(method.ParameterList)}",
         ConstructorDeclarationSyntax constructor => constructor.Identifier.ValueText + ParameterTypes(constructor.ParameterList),
         LocalFunctionStatementSyntax function => function.Identifier.ValueText + ParameterTypes(function.ParameterList),
-        PropertyDeclarationSyntax property => property.Identifier.ValueText,
+        OperatorDeclarationSyntax op => $"operator {op.OperatorToken.Text}{ParameterTypes(op.ParameterList)}",
+        ConversionOperatorDeclarationSyntax conversion =>
+            $"operator {TokenText(conversion.Type)}{ParameterTypes(conversion.ParameterList)}",
+        IndexerDeclarationSyntax indexer =>
+            TokenText(indexer.ExplicitInterfaceSpecifier) + "this" + ParameterTypes(indexer.ParameterList),
+        PropertyDeclarationSyntax property => TokenText(property.ExplicitInterfaceSpecifier) + property.Identifier.ValueText,
+        EventDeclarationSyntax eventMember => TokenText(eventMember.ExplicitInterfaceSpecifier) + eventMember.Identifier.ValueText,
         AccessorDeclarationSyntax accessor => accessor.Keyword.ValueText,
         _ => null
     };
 
-    private static string ParameterTypes(ParameterListSyntax parameters) =>
-        "(" + string.Join(",", parameters.Parameters.Select(parameter => parameter.Type?.WithoutTrivia().ToString())) + ")";
+    private static string ParameterTypes(BaseParameterListSyntax parameters) =>
+        "(" + string.Join(",", parameters.Parameters.Select(ParameterSignature)) + ")";
+
+    private static string ParameterSignature(ParameterSyntax parameter)
+    {
+        var modifiers = string.Join(" ", parameter.Modifiers.Select(modifier => modifier.Text));
+        return modifiers + ":" + TokenText(parameter.Type);
+    }
+
+    private static string TokenText(SyntaxNode node) =>
+        node == null ? "" : string.Join(" ", node.DescendantTokens().Select(token => token.Text));
 }
