@@ -81,6 +81,8 @@ This repository is a Unity 6 host used to develop and validate GameLovers UPM pa
 
 - Do not use `goto`; prefer guard clauses and early returns over nested `if`/`else`.
 - Prefer deletion over speculative code. Remove dead fields, callbacks, configuration, branches, and abstractions; add code only for a current requirement or enforced invariant.
+- Keep mutable facts in one owner. Derive other values when practical, represent mutually exclusive states with one value, and keep temporary data local. Keep locals that clarify intent, capture a snapshot, or avoid repeated work.
+- Use supported APIs and assembly boundaries to make invalid changes difficult. Extend an existing check for a reproducible mechanical failure and use behavior tests for runtime invariants. Put decisions, rationale, and exceptions in the nearest guide.
 - Prefer generic reusable helpers named for what they do, not caller-purpose helpers named after the first feature that needed them.
 - Simulator and diagnostic tools act on the consumer's real instance. A throwaway service may preview UI, but it cannot claim to schedule, deliver, route, or mutate the running application's state.
 - Private fields use `_camelCase`, including static fields. Never use `m_*` or `s_*`.
@@ -92,17 +94,15 @@ This repository is a Unity 6 host used to develop and validate GameLovers UPM pa
 
 ### Code comments
 
-- Comments explain non-obvious rationale: trade-offs, invariants, ordering requirements not enforced by types, and external workarounds. Never narrate obvious control flow.
-- Describe the code's durable state, not the edit history. Change narration belongs in the commit message.
-- Prefer clearer names and structure over comments. One sentence is usually enough; multi-paragraph rationale belongs in `docs/` behind a short pointer.
-- A comment on a private member is a last resort. Add one only when the name and body together still cannot convey the reason; do not replace removed private XML documentation with a narrating `//` comment.
+- Use names and structure that make source, scripts, workflows, and configuration readable on their own. Keep comments short and reserve them for durable constraints or rationale the implementation cannot express.
+- Put operating instructions in the owning guide, longer rationale in `docs/` behind a short pointer, and change history in Git. Use a comment on a private member only when the name and body cannot convey the reason.
 
 ### XML documentation
 
 - Describe the contract callers need for public and protected types, methods, properties, events, and extension points, including supported Editor APIs. Document fields, enum values, and public constructors when their meaning, units, defaults, or ownership need explanation.
 - Document internal APIs when a caller needs a non-obvious shared contract. Keep private and effectively private declarations free of XML. Tests, generated code, and sample drivers need no XML summaries.
 - Put XML above attributes. Prefer a short summary and add tags for behavior the signature cannot express. Place shared documentation on the interface or base class and use `inheritdoc` when it resolves to that contract. Wrap for readability.
-- `Tools/style-audit.py --root <package-root> --base <base>` reports new violations in changed C#. Check semantic documentation references with the compiler and review the content of consumer contracts during API review.
+- Use the [code standards audit](.agents/skills/code-standards-audit/SKILL.md) for diagnostics. Check semantic documentation references with the compiler and review the content of consumer contracts during API review.
 
 ### Member ordering
 
@@ -161,5 +161,5 @@ Use [unity-package-release](.agents/skills/unity-package-release/SKILL.md) for p
 - Keep rules stable, scoped, and actionable. Move architecture inventories to package docs and keep dated test/coverage evidence in existing test artifacts rather than `AGENTS.md`.
 - Brevity is subordinate to behavioral completeness. Never remove an entire correctness, code-style, documentation, verification, or release rule family merely to meet a size target.
 - Every `CLAUDE.md` is a thin adapter and must contain exactly `@AGENTS.md` followed by LF. A new nested `AGENTS.md` also needs that sibling wrapper and Unity `.meta` files where applicable.
-- Project skills live only in `.agents/skills/`. `.claude/skills/` is a real directory containing one relative per-skill symlink to `../../.agents/skills/<skill>` so clones and worktrees remain self-contained; never copy skill bodies or use absolute links.
-- Run `python3 Tools/lint-agent-guides.py --self-test` after changing the linter, then run `python3 Tools/lint-agent-guides.py` after any guide, wrapper, skill-layout, or `.agents/skills/*/scripts/*.py` change. Editing `unity-package-release/scripts/release.py` additionally requires `python3 .agents/skills/unity-package-release/scripts/check_skill_docs.py` and `python3 -m unittest discover -s .agents/skills/unity-package-release/scripts -p 'test_*.py'` to pass.
+- Project skills live in `.agents/skills/<name>/`. Frontmatter needs a `name` matching the directory and a one-line plain `description` telling agents when to load it. Keep the workflow in `SKILL.md` and use checkout-relative links to details. Expose each skill through `.claude/skills/<name>` with a relative symlink to `../../.agents/skills/<name>`.
+- Run `python3 Tools/lint-agent-guides.py` after guide, wrapper, or skill changes. Run it with `--self-test` after changing the linter. Editing `unity-package-release/scripts/release.py` additionally requires `python3 .agents/skills/unity-package-release/scripts/check_skill_docs.py` and `python3 -m unittest discover -s .agents/skills/unity-package-release/scripts -p 'test_*.py'` to pass.

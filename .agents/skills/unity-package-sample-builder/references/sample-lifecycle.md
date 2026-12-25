@@ -12,7 +12,16 @@ Answer these before implementation:
 4. Does it mutate production configuration or only prepare a demonstration build?
 5. Which assembly owns the API, and which direction must the reference point?
 
-Production runtime and build integration remain package-owned. Sample scene discovery, navigation bridges, simulator adapters, sample build menus, and temporary sample requirements are sample-owned.
+| Owner | Contains |
+| --- | --- |
+| Package runtime | Public or player APIs consumers need without the sample. |
+| Package Editor | Configuration, native build integration, and tools needed whenever the package is installed. |
+| Sample runtime | Demonstration components and sample player behavior. |
+| Sample Editor | Scene discovery, first-import setup, navigation bridges, simulator adapters, and temporary build preparation. |
+
+Runtime assemblies cannot reference Editor assemblies. Package assemblies cannot depend on optional sample assemblies. Sample Editor can reference package Editor APIs intended as extension points. Use an explicit asmdef on each imported sample side that crosses an assembly boundary.
+
+Preserve scene and asset GUIDs when moving sample content. Keep `.meta` files with assets and supply stable, unique metadata for every new or moved Unity-visible file and folder, including READMEs and `Editor/`. Report unrelated metadata debt separately.
 
 ## Merged sample bundles
 
@@ -38,7 +47,7 @@ Use these contracts:
 - **Lifetime:** deleting the imported sample removes its menus, preprocessors, postprocessors, bridges, and adapters.
 - **First import:** an `AssetPostprocessor` imported in the same batch cannot process that batch. Add a deferred domain-load safety net when automatic setup is required.
 - **Decoupling:** use a package-owned extension contract or guarded menu invocation; never make the package depend on the optional sample assembly.
-- **Idempotency:** derive desired state from current assets/configuration and skip work already satisfied.
+- **Idempotency:** derive desired state from current assets/configuration and skip work already satisfied. Locate assets by type, GUID, or serialized reference so versioned `Assets/Samples/<package>/<version>` paths do not become dependencies.
 
 ## Build preparation
 
@@ -52,15 +61,10 @@ Distinguish build preparation from native production integration:
 
 ## Import and deletion acceptance
 
-Verify the consumer lifecycle, not only the package source:
+1. Import through Package Manager or copy the declared sample to a clean scratch path under `Assets/`.
+2. Wait for compilation and confirm the applicable sample runtime and Editor assemblies load.
+3. Open and play every supported scene independently. Exercise combined navigation, scrolling, dragging, and controls using real input. Inspect the Game view and check that routine sample actions appear in on-screen status or activity UI.
+4. Run sample build preparation and restoration where applicable. Move or rename a referenced scene and verify that identity still resolves.
+5. Delete the imported bundle. Confirm that sample menus, callbacks, assemblies, and scene hooks disappear without compile errors and that package production tools remain available.
 
-1. Import through Package Manager or copy to a clean scratch path under `Assets/`.
-2. Wait for compilation and confirm both sample asmdefs loaded.
-3. Open and play every supported scene.
-4. Exercise navigation, content scrolling, and all enabled controls.
-5. Run sample build preparation and restoration where applicable.
-6. Delete the imported bundle.
-7. Confirm no sample menu, callback, assembly, scene hook, or compile error remains.
-8. Confirm package-owned production tools still exist.
-
-Samples normally ship no tests. Package tests cover reusable package behavior; the sample is accepted as an imported interactive artifact.
+Add a sample test assembly only when requested and allowed by package policy. Package tests cover reusable package behavior. A ready sample also needs imported consumer evidence.
