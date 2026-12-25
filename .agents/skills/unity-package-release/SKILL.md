@@ -31,6 +31,10 @@ For an authorized release, start `release.py complete <package> --wait-for-merge
 
 ## Maintenance
 
+- [Update package checks](../../../.github/workflows/package-check-updates.yml) watches `develop` for changes to the shared checks. It opens a GameData PR first. Both `preflight` and `Package guardrails` must pass on the same run attempt for that head before it proposes the other five pins. Merges stay manual.
+- Automation changes only the SHA. Use `release.py install-preflight` separately for template edits. Keep `TOOLING_PATHS` aligned with the files the action runs.
+- Restrict the `package-check-updates` environment to `develop`. Set `PACKAGE_CHECK_TOKEN` to a CoderGamester fine-grained token scoped to the six package repos with Actions read and Contents, Workflows and Pull requests write. Keep release credentials separate.
+- Run `python3 .agents/skills/unity-package-release/scripts/rollout_package_checks.py` from a full Frameworks checkout to preview. Use `--apply --pilot-only` for GameData or `--apply --wait-seconds 600` to resume the rollout. After a timeout, check the pilot and rerun from current `develop`.
 - `release.py preflight-pr` checks the package release candidate in CI. Before `release.py install-preflight`, prove one real pilot including packaging exclusions and LFS. G18 requires a successful preflight job on the same tooling ref and exact workflow attempt before multi-package installation. Each workflow PR to develop tests both package checks and preflight with one pinned Frameworks action. Use `--no-push` only for an authorized local commit.
 - `release.py audit` checks published assets. Dry-run `release.py reattest <package> <tag>` and show the full diff. Repacking changes the digest. Require specific approval for each replacement before `--yes`. Never bypass missing-file checks.
 - Follow the [host validation requirements](../../../AGENTS.md#guide-maintenance) after changes to release tooling.
