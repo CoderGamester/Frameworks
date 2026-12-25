@@ -15,6 +15,8 @@ import rollout_package_checks as rollout
 
 OLD_PIN = "a" * 40
 NEW_PIN = "b" * 40
+EQUIVALENT_ANCESTOR = "f" * 40
+EQUIVALENT_DESCENDANT = "1" * 40
 PR_HEAD = "c" * 40
 STALE_HEAD = "d" * 40
 DEVELOP_HEAD = "e" * 40
@@ -245,14 +247,22 @@ class RolloutTests(unittest.TestCase):
         self.assertEqual(0 if success else 1, status, result)
         return result
 
-    def merge_base(self, path, *args):
-        self.assertEqual((self.root, ("merge-base", OLD_PIN, NEW_PIN)), (path, args))
-        return OLD_PIN
+    def merge_base(self, path, command, left, right):
+        self.assertEqual((self.root, "merge-base"), (path, command))
+        history = (EQUIVALENT_ANCESTOR, OLD_PIN, NEW_PIN, EQUIVALENT_DESCENDANT)
+        return min((left, right), key=history.index)
 
     def tooling_changed(self, path, before, head):
         self.assertEqual(path, self.root)
         self.assertEqual(head, NEW_PIN)
-        return before != head and not self.identical_inputs
+        return before == OLD_PIN and not self.identical_inputs
+
+    def partial_rollout(self, pilot_pin=EQUIVALENT_ANCESTOR):
+        self.develop_workflows.update(dict.fromkeys(REPOSITORIES.values(), NEW_WORKFLOW))
+        self.develop_workflows[PILOT_REPO] = TEMPLATE.replace(PLACEHOLDER, pilot_pin.encode())
+        self.develop_workflows[FOLLOWERS["uiservice"]] = TEMPLATE.replace(
+            PLACEHOLDER, EQUIVALENT_ANCESTOR.encode())
+        self.develop_workflows[FOLLOWERS["services"]] = OLD_WORKFLOW
 
     def read_develop_workflow(self, repo, revision):
         self.assertEqual(revision, DEVELOP_HEAD)
@@ -265,8 +275,9 @@ class RolloutTests(unittest.TestCase):
 
     def publish(self, root, update, branch, tooling_ref):
         self.assertEqual((root, branch, tooling_ref), (self.root, TOPIC, NEW_PIN))
-        self.assertEqual((update.base, update.before, update.after), (DEVELOP_HEAD, OLD_WORKFLOW, NEW_WORKFLOW))
         repo = REPOSITORIES[update.package]
+        self.assertEqual((update.base, update.before, update.after),
+                         (DEVELOP_HEAD, self.develop_workflows[repo], NEW_WORKFLOW))
         self.assertNotIn(repo, self.proposals)
         self.events.append(repo)
         self.proposals[repo] = pull_request(branch, repo=repo)
@@ -336,6 +347,49 @@ class RolloutTests(unittest.TestCase):
         self.runs = {"workflow_runs": [run_record(attempt=2, pull_requests=[])]}
         self.cli("--apply", "--wait-seconds", "0")
         self.assertEqual(self.events, ["pilot runs", "pilot jobs", remaining])
+
+    def test_preview_identifies_pilot_recovery_for_one_stale_follower(self):
+        self.partial_rollout()
+        plan = self.cli().lower()
+        self.assertIn("read-only plan", plan)
+        candidate = next((line for line in plan.splitlines() if NEW_PIN in line), "")
+        self.assertIn("gamedata", candidate)
+        self.assertIn("services", candidate)
+        self.assertEqual(self.events, [])
+
+    def test_recovery_reuses_pilot_and_proposes_only_stale_follower_after_both_jobs_pass(self):
+        self.partial_rollout()
+        self.runs = {"workflow_runs": [run_record(attempt=2, status="queued", conclusion=None)]}
+        self.cli("--apply", "--wait-seconds", "0", success=False)
+        self.assertEqual(self.events, [PILOT_REPO, "pilot runs"])
+
+        self.events.clear()
+        self.runs = {"workflow_runs": [run_record(), run_record(attempt=2)]}
+        self.current_jobs = jobs(guardrails="skipped", attempt=2)
+        self.cli("--apply", "--wait-seconds", "0", success=False)
+        self.assertEqual(self.events, ["pilot runs", "pilot jobs"])
+
+        self.events.clear()
+        self.current_jobs = jobs(attempt=2)
+        self.cli("--apply", "--wait-seconds", "0")
+        self.assertEqual(self.events, ["pilot runs", "pilot jobs", FOLLOWERS["services"]])
+
+    def test_pilot_only_can_open_recovery_pilot_without_waiting(self):
+        self.partial_rollout()
+        self.cli("--apply", "--pilot-only", "--wait-seconds", "0")
+        self.assertEqual(self.events, [PILOT_REPO])
+
+    def test_equivalent_descendant_stays_pinned_without_candidate_proof(self):
+        self.partial_rollout(EQUIVALENT_DESCENDANT)
+        self.cli("--apply", "--wait-seconds", "0", success=False)
+        self.assertEqual(self.events, [])
+
+    def test_equivalent_pilot_can_reuse_a_merged_exact_candidate(self):
+        self.partial_rollout()
+        self.proposals[PILOT_REPO] = dict(pull_request(TOPIC), state="closed", merged_at="2026-12-24T11:00:00Z")
+        self.runs = {"workflow_runs": [run_record(attempt=2, pull_requests=[])]}
+        self.cli("--apply", "--wait-seconds", "0")
+        self.assertEqual(self.events, ["pilot runs", "pilot jobs", FOLLOWERS["services"]])
 
     def test_run_must_belong_to_the_game_data_pr_before_any_follower_proposal(self):
         self.proposals[PILOT_REPO] = pull_request(TOPIC)
