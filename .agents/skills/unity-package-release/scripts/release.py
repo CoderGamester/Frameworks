@@ -318,9 +318,12 @@ class Package:
         manifest = json.loads((path / "package.json").read_text(encoding="utf-8-sig"))
         self.id: str = manifest["name"]
         self.version: str = manifest["version"]
-        self.changelog = path / "CHANGELOG.md"
         self.source_path = path
         self._repo: str | None = None
+
+    @property
+    def changelog(self) -> pathlib.Path:
+        return self.path / "CHANGELOG.md"
 
     @property
     def origin_slug(self) -> str:

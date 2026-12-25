@@ -26,10 +26,9 @@ internal static class MobileSamplesInputForUiVerifier
 	private const double TimeoutSeconds = 120d;
 
 	private static bool _readyWritten;
-	private static bool _screenshotRequested;
 	private static bool _pointerDown;
 	private static bool _pointerUp;
-	private static int _screenshotFrame;
+	private static int? _screenshotFrame;
 	private static Button _observedButton;
 	private static string _sceneBeforeInput;
 	private static string _providerBeforeInput;
@@ -175,16 +174,15 @@ internal static class MobileSamplesInputForUiVerifier
 			return;
 		}
 
-		if (!_screenshotRequested)
+		if (_screenshotFrame is not int screenshotFrame)
 		{
 			ScreenCapture.CaptureScreenshot(ScreenshotPath);
-			_screenshotRequested = true;
 			_screenshotFrame = Time.frameCount;
 			return;
 		}
 
 		var screenshot = new FileInfo(ScreenshotPath);
-		if (Time.frameCount - _screenshotFrame < 5 || !screenshot.Exists || screenshot.Length == 0)
+		if (Time.frameCount - screenshotFrame < 5 || !screenshot.Exists || screenshot.Length == 0)
 		{
 			FailIfTimedOut("Unity did not write the Haptics screenshot.");
 			return;
