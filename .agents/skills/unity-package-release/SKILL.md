@@ -9,6 +9,7 @@ Use `python3 .agents/skills/unity-package-release/scripts/release.py` from the h
 
 ## Identify and prepare
 
+- Use `release.py workspace` for a local handoff. It separates changed paths (including untracked files), staged pins and checkouts differing from host HEAD. Ahead and behind use cached upstreams only. A different checkout alone needs no pin update.
 - Start and resume with `release.py status <package> --json`. Check the package’s canonical remote, attached branch and upstream. Use the CoderGamester public identity and authenticated account for writes. Never force-push, move or delete tags, or merge the release PR yourself.
 - Compare the complete published-to-candidate diff against consumer documentation and pending notes. Include public behavior, API, removals, breaking changes, dependencies, platforms, samples and migration steps. Cover each subsystem for initial, major and consolidation releases. Omit internal mechanics. Preserve published bytes and formatting.
 - For an authorized version cut use `release.py prepare <package> <version> [YYYY-MM-DD] [--body-file <path>]`. Fold unreleased work into the pending version. The changelog records the UTC preparation date. Reruns keep that date. Local checks and CI reject future dates. GitHub records publication separately. Validate with `scripts/changelog.py validate-pending` against the published changelog from origin/master. Inspect the diff. Stage only package.json and CHANGELOG.md for the release preparation commit.
