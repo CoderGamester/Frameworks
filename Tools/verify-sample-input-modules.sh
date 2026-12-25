@@ -1,11 +1,6 @@
 #!/usr/bin/env bash
-# A Samples~ script that adds InputSystemUIInputModule programmatically must call
-# AssignDefaultActions() in the same file. Without it the module has no actions: every button in the
-# sample looks live, receives nothing, and emits no error, so the failure survives a green compile,
-# a green test run, and a screenshot. Prose already says so in unity-package-sample-builder
-# references/pitfalls.md; this is the check that fails in the commit rather than in a bug report.
-#
-#   bash Tools/verify-sample-input-modules.sh [--self-test]
+# Check for AssignDefaultActions() in each sample script that adds an InputSystemUIInputModule.
+# A module without action bindings can render its UI while ignoring input.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

@@ -53,9 +53,7 @@ HOST_REPO = "CoderGamester/Frameworks"
 GIT_NAME = "CoderGamester"
 GIT_EMAIL = "game.gamester@gmail.com"
 
-# Unity org that must own every attestation. The published statechart 0.9.4
-# carries ownerOrgName "miguel-cartier-supercell-com" -- a work-identity-derived
-# org leaked into a public OSS artifact. G26 exists to stop that recurring.
+# G26 requires public package attestations to use the configured Unity organization.
 UNITY_ORG_ID = "129325"
 FORBIDDEN_ORG_SUBSTRINGS = ("supercell",)
 

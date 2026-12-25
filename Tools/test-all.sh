@@ -27,7 +27,7 @@ verify_editor_version() {
   esac
 }
 
-# Wait for the selected project to finish its initial import before using the bridge.
+# Use a stable assembly count and lock timestamp as an Editor readiness signal.
 open_editor() {
   local ver app pid
   ver="$PROJECT_UNITY_VERSION"
