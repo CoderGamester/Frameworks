@@ -35,8 +35,7 @@ import pathlib
 import re
 import sys
 
-# All 127 historical headings are canonically formatted. No `## [Unreleased]`,
-# no code fences anywhere in any of the six files, so no false positives.
+# Release headings use a bracketed version followed by an ISO date.
 HEADING = re.compile(r"^##\s+\[(?P<ver>[^\]\s]+)\]\s*-\s*(?P<date>\d{4}-\d{2}-\d{2})\s*$")
 RULE = re.compile(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$")  # markdown thematic break
 UNRELEASED = re.compile(r"^##\s+\[Unreleased\]\s*$", re.MULTILINE | re.IGNORECASE)

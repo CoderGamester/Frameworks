@@ -307,6 +307,10 @@ def parse_source(text, rel):
         if "this[" in sig.replace(" ", ""):
             emit("property", "this[]", acc, ln, body, owner, owner_kind, doclines)
             return
+        operator = re.search(r'(?<!\S)operator\b\s*(.+)$', name_part) if par >= 0 else None
+        if operator:
+            emit("operator", operator.group(1).strip(), acc, ln, body, owner, owner_kind, doclines)
+            return
         if eq >= 0 and (par < 0 or eq < par):
             nm = re.findall(r'([A-Za-z_]\w*)', sig[:eq])
             emit("field", nm[-1] if nm else "?", acc, ln, body, owner, owner_kind, doclines)
@@ -317,10 +321,6 @@ def parse_source(text, rel):
                 return
             if sig.lstrip().startswith("~"):
                 emit("ctor", owner or "?", "private", ln, body, owner, owner_kind, doclines)
-                return
-            if re.search(r'\boperator\b', sig):
-                nm = re.search(r'operator\s*(\S+?)\s*\(', sig)
-                emit("operator", nm.group(1) if nm else "?", acc, ln, body, owner, owner_kind, doclines)
                 return
             nm = re.search(r'([A-Za-z_]\w*)\s*(?:<[^()]*>)?$', name_part)
             if nm and nm.group(1) not in CONTROL and nm.group(1) not in ACCESS + MODS:
@@ -475,7 +475,7 @@ UNITY_MESSAGES = {
 
 
 def ordering(decls):
-    """Rule N (gated) plus an advisory access-order report."""
+    """Return member-order candidates and method-access advisories."""
     groups = collections.defaultdict(list)
     for d in decls:
         if d.kind == "method" and d.owner and d.access in ACCESS:

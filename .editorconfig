@@ -1,0 +1,9 @@
+root = true
+
+[{Assets,Tools/Unity,.agents/skills/unity-package-release/scripts,Packages/com.gamelovers.*}/**.cs]
+dotnet_diagnostic.IDE0059.severity = warning
+
+# Unity can use private members through serialization, callbacks, and asset bindings.
+dotnet_diagnostic.IDE0044.severity = none
+dotnet_diagnostic.IDE0051.severity = none
+dotnet_diagnostic.IDE0052.severity = none

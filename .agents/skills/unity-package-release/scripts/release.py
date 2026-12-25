@@ -3,6 +3,7 @@
 
 Derive each phase from Git and GitHub. Release PRs require a maintainer merge.
 
+    release.py workspace                    compare local edits, pins and cached upstreams
     release.py status <pkg> [--json]        derive the facts and resolve the phase
     release.py prepare <pkg> <version> [YYYY-MM-DD] [--body-file FILE]
     release.py notes-status <pkg>           compare open PR body with pending notes
@@ -41,6 +42,8 @@ import tarfile
 import tempfile
 import time
 
+if __name__ == "__main__" and sys.argv[1:2] == ["workspace"]:
+    sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import changelog  # noqa: E402
 
@@ -53,9 +56,7 @@ HOST_REPO = "CoderGamester/Frameworks"
 GIT_NAME = "CoderGamester"
 GIT_EMAIL = "game.gamester@gmail.com"
 
-# Unity org that must own every attestation. The published statechart 0.9.4
-# carries ownerOrgName "miguel-cartier-supercell-com" -- a work-identity-derived
-# org leaked into a public OSS artifact. G26 exists to stop that recurring.
+# G26 requires public package attestations to use the configured Unity organization.
 UNITY_ORG_ID = "129325"
 FORBIDDEN_ORG_SUBSTRINGS = ("supercell",)
 
@@ -320,9 +321,12 @@ class Package:
         manifest = json.loads((path / "package.json").read_text(encoding="utf-8-sig"))
         self.id: str = manifest["name"]
         self.version: str = manifest["version"]
-        self.changelog = path / "CHANGELOG.md"
         self.source_path = path
         self._repo: str | None = None
+
+    @property
+    def changelog(self) -> pathlib.Path:
+        return self.path / "CHANGELOG.md"
 
     @property
     def origin_slug(self) -> str:
@@ -1755,6 +1759,56 @@ def cmd_prepare(args) -> int:
     return 0
 
 
+def local_git_lines(root, *args):
+    # Status normally refreshes the index. Partial clones can also fetch missing objects.
+    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
+    return run(["git", "-c", "core.fsmonitor=false", *args], cwd=root, env=env).splitlines()
+
+
+def workspace_row(name, path, *, pin=None, staged="-", exclude=()):
+    if not (path / ".git").exists():
+        return (name, "missing", "?", staged, "unknown", "unknown", "?", "?")
+    lines = local_git_lines(path, "status", "--porcelain=v2", "--branch", "--ahead-behind",
+                            "--untracked-files=all", "--", *exclude)
+    headers = {}
+    edits = 0
+    for line in lines:
+        if line.startswith("# "):
+            key, _, value = line[2:].partition(" ")
+            headers[key] = value
+        else:
+            edits += 1
+    ahead, behind = headers.get("branch.ab", "? ?").split()
+    comparison = "-" if staged == "-" else "unknown"
+    if pin and headers.get("branch.oid") != "(initial)":
+        comparison = "same" if headers["branch.oid"] == pin else "different"
+    return (name, headers["branch.head"], str(edits), staged, comparison,
+            headers.get("branch.upstream", "unknown"), ahead.lstrip("+"), behind.lstrip("-"))
+
+
+def cmd_workspace(args) -> int:
+    root = host_root()
+    packages = {name: f"Packages/com.gamelovers.{name}" for name in ALL_PACKAGES}
+    paths = packages.values()
+    pins = {}
+    for entry in local_git_lines(root, "ls-tree", "HEAD", "--", *paths):
+        mode, _, oid, path = entry.split(maxsplit=3)
+        if mode == "160000":
+            pins[path] = oid
+    staged = local_git_lines(root, "diff", "--cached", "--name-only", "--no-renames",
+                             "--ignore-submodules=dirty", "HEAD", "--", *paths)
+    rows = [("Repository", "Branch", "Edits", "Staged-pin", "Checkout-vs-HEAD-pin",
+             "Cached-upstream", "Ahead", "Behind")]
+    rows.append(workspace_row("Frameworks", root, exclude=[f":(exclude,literal){p}" for p in paths]))
+    for name, path in packages.items():
+        rows.append(workspace_row(name, root / path, pin=pins.get(path),
+                                  staged="yes" if path in staged else "no"))
+    widths = [max(map(len, column)) for column in zip(*rows)]
+    for row in rows:
+        print("  ".join(value.ljust(width) for value, width in zip(row, widths)).rstrip())
+    return 0
+
+
 def cmd_status(args) -> int:
     pkg = Package(args.package)
     f = facts(pkg)
@@ -2440,6 +2494,7 @@ def main(argv: list[str]) -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
 
+    sub.add_parser("workspace", help="Show local checkouts without fetching").set_defaults(fn=cmd_workspace)
     p = sub.add_parser("prepare")
     p.add_argument("package")
     p.add_argument("version")

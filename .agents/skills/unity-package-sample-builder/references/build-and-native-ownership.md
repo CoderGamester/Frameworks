@@ -110,8 +110,8 @@ Exercise the failure polarity:
 3. Confirm missing production config makes no native changes.
 4. Confirm manual management makes no native changes and any Continue/Cancel UX is respected.
 5. Confirm exact sample builds receive temporary requirements and reordered/mixed builds do not.
-6. Compare the persisted configuration bytes before and after the build.
-7. Process identical native inputs twice and compare non-empty checksums for duplicate-free output.
+6. Prove temporary build requirements leave persisted configuration byte-identical and are cleared after success, failure, and cancellation.
+7. Process identical native inputs twice. Compare non-empty checksums for duplicate-free output and verify that non-empty consumer-owned values are preserved.
 8. Import and compile the actual sample in every supported editor stream.
 9. Delete the imported sample and confirm its menus, callbacks, assemblies, and temporary state disappear while production tooling remains.
 
