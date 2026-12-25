@@ -16,6 +16,7 @@ fi
 printf '%s\n' 'Package guardrails: full package checks'
 python3 -B "$tools/verify-package-boundaries.py" "$package" --base "$base"
 python3 -B "$tools/style-audit.py" --root "$package" --base "$base" --warn-style
+python3 -B "$tools/check-unused-assignments.py" --root "$package" --base "$base"
 python3 -B "$tools/rcr-anchor-check.py" --package "$package"
 
 case $(python3 -B -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8-sig"))["name"])' "$package/package.json") in

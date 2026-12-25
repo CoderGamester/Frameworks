@@ -29,6 +29,12 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: Tools/UnusedAssignments/global.json
+      - name: Check for new unnecessary assignments
+        run: python3 -B Tools/check-unused-assignments.py --host --base "$PR_BASE_SHA"
       - name: Check the package catalog, samples and Unity versions
         run: python3 -B Tools/verify-host-docs.py
       - name: Check guide structure when guides, skills or package pins change
@@ -55,5 +61,6 @@ jobs:
           python3 -B Tools/test-mobile-permission-contract.py
           python3 -B Tools/test-changed-text.py
           python3 -B Tools/test-style-audit-policy.py
+          python3 -B Tools/test-unused-assignments.py
           python3 -B Tools/rcr-anchor-check.py --self-test
           python3 -B Tools/check-package-version.py --self-test
