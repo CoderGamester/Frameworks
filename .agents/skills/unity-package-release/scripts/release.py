@@ -4,7 +4,7 @@
 Derive each phase from Git and GitHub. Release PRs require a maintainer merge.
 
     release.py status <pkg> [--json]        derive the facts and resolve the phase
-    release.py prepare <pkg> <version> <date> [--body-file FILE]
+    release.py prepare <pkg> <version> [YYYY-MM-DD] [--body-file FILE]
     release.py notes-status <pkg>           compare open PR body with pending notes
     release.py sync-pr-body <pkg>           update and verify an existing PR body
     release.py preflight <pkg>              gates G0-G16, no mutation
@@ -29,7 +29,6 @@ forgotten token silently misattributes a release.
 from __future__ import annotations
 
 import argparse
-import datetime as dt
 import hashlib
 import json
 import os
@@ -645,13 +644,10 @@ def preflight(pkg: Package, f: dict, run_tests: bool = False) -> None:
         )
     ok(f"G7  version {v} is bare SemVer")
 
-    # G8/G9/G10: the pending entry must be unique, newest, canonical, free of an
-    # Unreleased split, and dated for the day it is actually being released.
     try:
         section = changelog.validate_pending(
             pkg.changelog,
             v,
-            expected_date=dt.date.today().isoformat(),
             baseline_bytes=git_bytes(
                 pkg.path, "show", f"origin/{RELEASE_BRANCH}:CHANGELOG.md"
             ),
@@ -660,7 +656,7 @@ def preflight(pkg: Package, f: dict, run_tests: bool = False) -> None:
         raise Fail(f"G8-G10: {exc}") from exc
     ok(f"G8  package.json {v} == CHANGELOG heading at line {section['line']}")
     ok("G9  pending CHANGELOG is canonical; published history is byte-identical")
-    ok(f"G10 CHANGELOG date {section['date']} is today's release date")
+    ok(f"G10 CHANGELOG date {section['date']} is valid in UTC")
 
     master_v = f["master_version"]
     if master_v and changelog.semver(master_v) and changelog.semver(v) <= changelog.semver(master_v):
@@ -1329,7 +1325,6 @@ def open_pr(pkg: Package, f: dict) -> str:
         section = changelog.validate_pending(
             pkg.changelog,
             pkg.version,
-            expected_date=dt.date.today().isoformat(),
             baseline_bytes=git_bytes(
                 pkg.path, "show", f"origin/{RELEASE_BRANCH}:CHANGELOG.md"
             ),
@@ -1392,7 +1387,6 @@ def sync_pr_body(pkg: Package, f: dict) -> str:
         section = changelog.validate_pending(
             pkg.changelog,
             pkg.version,
-            expected_date=dt.date.today().isoformat(),
             baseline_bytes=git_bytes(
                 pkg.path, "show", f"origin/{RELEASE_BRANCH}:CHANGELOG.md"
             ),
@@ -1686,10 +1680,6 @@ def cmd_prepare(args) -> int:
     version = args.version
     if not SEMVER_RE.match(version):
         raise Fail(f"version {version!r} is not bare X.Y.Z")
-    try:
-        release_date = dt.date.fromisoformat(args.date).isoformat()
-    except ValueError as exc:
-        raise Fail(f"date {args.date!r} is not YYYY-MM-DD") from exc
 
     with Lock(pkg.folder):
         fetch(pkg)
@@ -1723,6 +1713,10 @@ def cmd_prepare(args) -> int:
         has_unreleased = bool(
             changelog.RAW_UNRELEASED.search(original_changelog.decode("utf-8-sig"))
         )
+
+        release_date = args.date
+        if release_date is None:
+            release_date = current_sections[0]["date"] if current_sections else changelog.utc_today().isoformat()
 
         if args.body_file:
             try:
@@ -1905,9 +1899,11 @@ def cmd_preflight_pr(args) -> int:
     ok(f"G8  package.json {version} == CHANGELOG heading at line {section['line']}")
     ok("G9  CHANGELOG section is the newest and the highest")
 
-    if dt.date.fromisoformat(section["date"]) > dt.date.today():
-        raise Fail(f"G10: CHANGELOG date {section['date']} for {version} is in the future.")
-    ok(f"G10 CHANGELOG date {section['date']} is sane")
+    try:
+        changelog.validate_release_date(section["date"])
+    except changelog.ChangelogError as exc:
+        raise Fail(f"G10: {exc}") from exc
+    ok(f"G10 CHANGELOG date {section['date']} is valid in UTC")
 
     # G28 -- the same check the tarball gets, but against the checkout, so CI fails
     # the PR instead of the packer failing later. In CI this is only meaningful when
@@ -2468,7 +2464,10 @@ def main(argv: list[str]) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("prepare")
-    p.add_argument("package"); p.add_argument("version"); p.add_argument("date")
+    p.add_argument("package")
+    p.add_argument("version")
+    p.add_argument("date", nargs="?", metavar="YYYY-MM-DD",
+                   help="Defaults to the existing candidate date or today in UTC")
     p.add_argument("--body-file")
     p.set_defaults(fn=cmd_prepare)
     p = sub.add_parser("status"); p.add_argument("package"); p.add_argument("--json", action="store_true"); p.set_defaults(fn=cmd_status)
