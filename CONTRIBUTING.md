@@ -23,9 +23,14 @@ The host uses URP. Keep packages other than UI Service independent of the render
 
 The scripts assume macOS and Unity Hub. Use one fresh run ID in the same shell and run the two halves serially.
 
-1. Run `export FRAMEWORKS_TEST_RUN_ID="local-$(date -u +%Y%m%dT%H%M%SZ)"` and then `Tools/test-all.sh editor`.
-2. Run all PlayMode tests in Test Runner, export a fresh XML file and run `Tools/test-all.sh editor-save /path/to/report.xml`.
-3. Close the Editor. Run `Tools/test-all.sh batch`, then `Tools/test-all.sh compare` without changing the project inputs.
+With the project closed, run the following. Unity launches a non-batch Editor, exports PlayMode results and exits before batch testing.
+
+```bash
+export FRAMEWORKS_TEST_RUN_ID="local-$(date -u +%Y%m%dT%H%M%SZ)"
+Tools/test-all.sh editor && Tools/test-all.sh batch && Tools/test-all.sh compare
+```
+
+For manual export in an open Editor, use `Tools/test-all.sh editor-manual` instead of `editor`. Run all PlayMode tests in Test Runner, export fresh XML and run `Tools/test-all.sh editor-save /path/to/report.xml`. Close your Editor before running `batch` and `compare` with the same ID and unchanged inputs. If Unity rewrites settings, inspect the diff and repeat both halves with a fresh ID once inputs stabilize.
 
 To check one package on an installed Editor, run the following with a fresh ID. The runner records source and published evidence separately under `.test-all/compatibility/`.
 
