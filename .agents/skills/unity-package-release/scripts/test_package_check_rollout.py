@@ -124,15 +124,15 @@ class PilotChecksTests(unittest.TestCase):
 
 
 class ToolingImpactTests(unittest.TestCase):
-    def test_changed_since_prints_only_impact_for_the_exact_range(self):
+    def test_tooling_changed_compares_only_check_inputs(self):
         root = Path(__file__).resolve().parents[4]
         for changed, expected in (
-            ([], "false"),
-            (["README.md", "Tools/coverage.sh", "Tools/test-unused-assignments.py"], "false"),
-            ([".github/actions/package-check/action.yml"], "true"),
-            (["Tools/UnusedAssignments/Program.cs"], "true"),
-            ([".agents/skills/unity-package-release/scripts/changelog.py"], "true"),
-            ([".agents/skills/unity-package-release/workflows/release-preflight.yml"], "false"),
+            ([], False),
+            (["README.md", "Tools/coverage.sh", "Tools/test-unused-assignments.py"], False),
+            ([".github/actions/package-check/action.yml"], True),
+            (["Tools/UnusedAssignments/Program.cs"], True),
+            ([".agents/skills/unity-package-release/scripts/changelog.py"], True),
+            ([".agents/skills/unity-package-release/workflows/release-preflight.yml"], False),
         ):
             with self.subTest(changed=changed):
                 def git(path, *args, **kwargs):
@@ -146,14 +146,8 @@ class ToolingImpactTests(unittest.TestCase):
                         file == scope or file.startswith(f"{scope}/") for scope in args[separator + 1:]
                     ))
 
-                with (patch.object(release, "host_root", return_value=root),
-                      patch.object(release, "git", side_effect=git),
-                      patch.object(release, "gh", side_effect=AssertionError("Unexpected GitHub access")),
-                      redirect_stdout(io.StringIO()) as stdout,
-                      redirect_stderr(io.StringIO()) as stderr):
-                    self.assertEqual(0, rollout.main(["--changed-since", OLD_PIN]), stderr.getvalue())
-                self.assertEqual(f"{expected}\n", stdout.getvalue())
-                self.assertEqual("", stderr.getvalue())
+                with patch.object(release, "git", side_effect=git):
+                    self.assertEqual(expected, rollout.tooling_changed(root, OLD_PIN, "HEAD"))
 
 
 def pull_request(branch, *, repo=PILOT_REPO, head=PR_HEAD):

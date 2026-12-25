@@ -269,9 +269,7 @@ def rollout(root: Path, *, apply: bool, pilot_only: bool, wait_seconds: int) -> 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--changed-since", metavar="BEFORE", help="Print whether HEAD changes package-check inputs")
-    mode.add_argument("--apply", action="store_true", help="Propose updates instead of printing the read-only plan")
+    parser.add_argument("--apply", action="store_true", help="Propose updates instead of printing the read-only plan")
     parser.add_argument("--pilot-only", action="store_true", help="Propose only the GameData pilot")
     parser.add_argument("--wait-seconds", type=int, default=600, help="Maximum time to wait for both pilot checks")
     args = parser.parse_args(argv)
@@ -281,10 +279,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--wait-seconds must be nonnegative")
     root = release.host_root()
     try:
-        if args.changed_since is not None:
-            print(str(tooling_changed(root, args.changed_since, "HEAD")).lower())
-        else:
-            rollout(root, apply=args.apply, pilot_only=args.pilot_only, wait_seconds=args.wait_seconds)
+        rollout(root, apply=args.apply, pilot_only=args.pilot_only, wait_seconds=args.wait_seconds)
     except (release.Fail, KeyError, TypeError) as exc:
         print(f"FATAL {exc}", file=sys.stderr)
         return 1
