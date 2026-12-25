@@ -388,6 +388,15 @@ def remote_version(pkg: Package, ref: str) -> str | None:
         return None
 
 
+def tag_matches_release(path: pathlib.Path, tag_sha: str, merge: str, source: str) -> bool:
+    tagged_commit = git(path, "rev-parse", "--verify", "--end-of-options",
+                        f"{tag_sha}^{{commit}}", check=False)
+    if tagged_commit != merge:
+        return False
+    trees = git(path, "rev-parse", f"{merge}^{{tree}}", f"{source}^{{tree}}", check=False).splitlines()
+    return len(trees) == 2 and trees[0] == trees[1]
+
+
 def facts(pkg: Package) -> dict:
     check_origin(pkg.path, pkg.repo)
     fetch(pkg)
@@ -457,7 +466,11 @@ def facts(pkg: Package) -> dict:
         "develop_tip": develop_tip,
         "release_source": release_source,
         "pointer": pointer,
-        "pointer_current": host_pin_current(pkg.path, release_source, pointer),
+        "pointer_current": bool(
+            release_source and tag_sha
+            and tag_matches_release(pkg.path, tag_sha, master_tip, release_source)
+            and host_pin_current(pkg.path, release_source, pointer)
+        ),
         "tarball_present": pkg.tarball.is_file(),
     }
 

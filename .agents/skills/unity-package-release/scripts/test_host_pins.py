@@ -37,11 +37,11 @@ class HostPinTests(unittest.TestCase):
         self.base = self.commit("Before release")
         self.write("Runtime.cs", "Released runtime")
         self.source = self.commit("Packaged source")
-        merge = self.git("commit-tree", f"{self.source}^{{tree}}",
-                         "-p", self.base, "-p", self.source, "-m", "Release merge")
-        self.git("update-ref", "refs/remotes/origin/master", merge)
+        self.merge = self.git("commit-tree", f"{self.source}^{{tree}}",
+                              "-p", self.base, "-p", self.source, "-m", "Release merge")
+        self.git("update-ref", "refs/remotes/origin/master", self.merge)
         self.git("update-ref", "refs/remotes/origin/develop", self.source)
-        self.git("tag", self.version, merge)
+        self.git("tag", "-a", self.version, "-m", "", self.merge)
         self.pkg = SimpleNamespace(
             path=self.path, host=self.path, folder=self.package_id, id=self.package_id,
             version=self.version, repo="CoderGamester/Unity-GameData",
@@ -71,11 +71,11 @@ class HostPinTests(unittest.TestCase):
         self.git("commit", "-qm", message)
         return self.git("rev-parse", "HEAD")
 
-    def assert_pin(self, pointer, *, current, released=True):
+    def assert_pin(self, pointer, *, current, released=True, source=None):
         with (patch.object(release, "host_pointer", return_value=pointer),
               patch.object(release, "gh", side_effect=["[]", self.published])):
             facts = release.facts(self.pkg)
-        self.assertEqual(self.source if released else None, facts["release_source"])
+        self.assertEqual((source or self.source) if released else None, facts["release_source"])
         self.assertEqual(pointer, facts["pointer"])
         self.assertEqual(current, facts["pointer_current"])
         phase, _ = release.resolve_phase(self.pkg, facts)
@@ -87,6 +87,23 @@ class HostPinTests(unittest.TestCase):
     def test_workflow_only_descendant_finishes_original_release(self):
         self.write(self.workflow, "name: Updated workflow")
         self.assert_pin(self.commit("Update release workflow"), current=True)
+
+    def test_workflow_pin_after_untagged_same_version_merge_is_stale(self):
+        self.write("Runtime.cs", "Unreleased runtime")
+        later_source = self.commit("Same-version runtime work")
+        later_merge = self.git("commit-tree", f"{later_source}^{{tree}}",
+                               "-p", self.merge, "-p", later_source, "-m", "Later merge")
+        self.git("update-ref", "refs/remotes/origin/master", later_merge)
+        self.write(self.workflow, "name: Updated workflow")
+        self.assert_pin(self.commit("Update release workflow"), current=False, source=later_source)
+
+    def test_tagged_merge_with_different_tree_from_source_cannot_validate_workflow_pin(self):
+        different_merge = self.git("commit-tree", f"{self.base}^{{tree}}",
+                                   "-p", self.base, "-p", self.source, "-m", "Merge changes runtime")
+        self.git("update-ref", "refs/remotes/origin/master", different_merge)
+        self.git("tag", "-fa", self.version, "-m", "", different_merge)
+        self.write(self.workflow, "name: Updated workflow")
+        self.assert_pin(self.commit("Update release workflow"), current=False)
 
     def test_net_workflow_changes_still_count_after_a_runtime_revert(self):
         self.write("Runtime.cs", "Temporary runtime")
