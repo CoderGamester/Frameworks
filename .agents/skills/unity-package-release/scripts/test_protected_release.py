@@ -177,8 +177,8 @@ class WaitForMerge(unittest.TestCase):
                        "release_source": self.expected, "merged_prs": [
                            {**self.pr, "mergeCommit": {"oid": self.merge}}]}
 
-    def test_waits_until_the_exact_pr_merge_is_verified(self):
-        self.facts.side_effect = [self.pending, self.merged]
+    def test_waits_for_exact_pr_merge_even_if_pr_notes_differ(self):
+        self.facts.side_effect = [{**self.pending, "pr_notes_current": False}, self.merged]
         self.phase.side_effect = [("P2_AWAIT_MERGE", "open"), ("P3_TAG", "merged")]
         self.assertIsNone(release.wait_for_merge(self.package, self.expected))
         self.assertEqual(self.facts.call_count, 2)
@@ -190,7 +190,6 @@ class WaitForMerge(unittest.TestCase):
             ({"develop_tip": self.different}, "P2_AWAIT_MERGE"),
             ({"open_pr": {**self.pr, "headRefOid": self.different}}, "P2_AWAIT_MERGE"),
             ({"open_pr": {**self.pr, "isCrossRepository": True}}, "P2_AWAIT_MERGE"),
-            ({"pr_notes_current": False}, "P2_SYNC_NOTES"),
             ({"open_pr": None, "closed_unmerged": [self.pr]}, "P2x_PR_CLOSED"),
         ):
             with self.subTest(changes=changes):

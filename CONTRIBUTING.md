@@ -13,7 +13,7 @@ The host uses URP. Keep packages other than UI Service independent of the render
 | Change | Check |
 | --- | --- |
 | README or package metadata | Run `python3 -B Tools/verify-host-docs.py` with submodules initialized. |
-| Host or package structure | [Frameworks guardrails](.github/workflows/frameworks-guardrails.yml) checks guides, assembly boundaries, changed text and code style on PRs. |
+| Host or package structure | [Frameworks guardrails](.github/workflows/frameworks-guardrails.yml) checks assembly boundaries, changed text and relevant guides. Naming and documentation preferences produce warnings. |
 | Package PR | Run `bash Tools/check-package-pr.sh <package-root> <base-sha>` against the package’s PR base. |
 | Unity behavior | Close the Editor and run `Tools/test-all.sh batch` for EditMode and PlayMode. Inspect the XML reports under `.test-all/runs/`. |
 | Rendering, Addressables or samples | Run the interactive Editor check below and inspect the Game view. Reimport changed samples before testing. |

@@ -17,12 +17,12 @@ Use `python3 .agents/skills/unity-package-release/scripts/release.py` from the h
 ## Verify and submit
 
 1. Run `release.py preflight <package>` and `release.py pack <package>`. Never ship dirty, untracked or unpushed inputs. Exclude `.github/` from the tarball. Verify real LFS contents, metadata, exact filename case, package identity, source revision, removals, organization and digest. Require explicit acceptance for removals. Report actual packing tier and warnings. Tier 1 is attested, tier 2 uses the Unity packer, tier 3 is degraded npm output. Pin `--tier` when fallback would be unacceptable. Use `release.py verify-tarball <tarball> <id> <version>` for diagnostics.
-2. Use only `release.py open-pr <package>` for develop → master. Verify assignment, title `Release X.Y.Z` and exact pending notes. Reuse an existing PR. Check `release.py notes-status` and use `release.py sync-pr-body` only with clean, synchronized local, remote and PR heads. Re-read the result.
+2. Use only `release.py open-pr <package>` for develop → master. The driver generates the title and notes. Reuse an existing PR. To compare or restore its body, use `release.py notes-status` or `release.py sync-pr-body` with synchronized heads. Re-read the result.
 3. Give the maintainer one list of ready PRs. Each requires a **merge commit**. Continue other authorized work without waiting for the whole batch. A closed unmerged PR requires a decision.
 
 ## Resume after merge
 
-For an authorized release, start `release.py complete <package> --wait-for-merge <approved-develop-sha>` while the PR is open. It waits up to an hour for that exact maintainer merge. Resume with the same command. When scope is narrower, use the specific commands below. A status notification does not publish.
+For an authorized release, start `release.py complete <package> --wait-for-merge <approved-develop-sha>` while the PR is open. It waits up to an hour for that exact maintainer merge. Resume with the same command. When scope is narrower, use the specific commands below.
 
 - Repack missing artifacts from the merge’s develop-side parent with `pack --ref`, respecting checkout permissions. Require two parents, preserved tree, correct version and matching provenance. `release.py tag` pushes and re-reads an annotated bare SemVer tag with an empty message on the merge. Stop on mismatched tags.
 - `release.py publish` creates a draft, verifies the single uploaded archive’s SHA-256, publishes and verifies again. Never publish unverified bytes. Verify the exact published Git install against the declared matrix.
@@ -30,6 +30,6 @@ For an authorized release, start `release.py complete <package> --wait-for-merge
 
 ## Maintenance
 
-- `release.py preflight-pr` checks the package release candidate in CI. Before `release.py install-preflight`, prove one real pilot including packaging exclusions and LFS. G18 requires a successful preflight job on the same tooling ref and exact workflow attempt before multi-package installation. The default proposes one workflow PR per target. These PRs run preflight against develop before installation. Only merges to master notify the host. Use `--no-push` only for an authorized local commit.
+- `release.py preflight-pr` checks the package release candidate in CI. Before `release.py install-preflight`, prove one real pilot including packaging exclusions and LFS. G18 requires a successful preflight job on the same tooling ref and exact workflow attempt before multi-package installation. Each workflow PR to develop tests both package checks and preflight with one pinned Frameworks action. Use `--no-push` only for an authorized local commit.
 - `release.py audit` checks published assets. Dry-run `release.py reattest <package> <tag>` and show the full diff. Repacking changes the digest. Require specific approval for each replacement before `--yes`. Never bypass missing-file checks.
 - Follow the [host validation requirements](../../../AGENTS.md#guide-maintenance) after changes to release tooling.

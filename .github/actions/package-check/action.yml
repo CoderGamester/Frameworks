@@ -1,0 +1,35 @@
+name: Check Unity package
+description: Validate a package PR or its release candidate against the exact base commit.
+inputs:
+  preflight:
+    description: Fetch LFS assets and validate the release candidate.
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v7
+      with:
+        ref: ${{ github.event.pull_request.head.sha }}
+        fetch-depth: 0
+        lfs: ${{ inputs.preflight }}
+        persist-credentials: false
+    - uses: actions/setup-python@v7
+      with:
+        python-version: '3.12'
+    - name: Check package changes
+      if: inputs.preflight != 'true'
+      shell: bash
+      env:
+        BASE: ${{ github.event.pull_request.base.sha }}
+      run: bash "$GITHUB_ACTION_PATH/../../../Tools/check-package-pr.sh" . "$BASE"
+    - name: Check release candidate
+      if: inputs.preflight == 'true'
+      shell: bash
+      env:
+        BASE: ${{ github.event.pull_request.base.sha }}
+      run: |
+        scripts="$GITHUB_ACTION_PATH/../../../.agents/skills/unity-package-release/scripts"
+        if [[ "$GITHUB_BASE_REF" == develop ]]; then
+          python3 -B -m unittest discover -s "$scripts" -p test_release_dates.py
+        fi
+        python3 -B "$scripts/release.py" preflight-pr --path . --base "$BASE" --event "$GITHUB_EVENT_PATH"

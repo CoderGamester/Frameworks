@@ -1,4 +1,3 @@
-# Package notifications are read-only. Only a deliberate dispatch may use release secrets.
 # RELEASE_PAT needs the public release identity and permissions for the named package
 # and host operations. Hosted runners may only have degraded npm packing available.
 
@@ -22,28 +21,26 @@ on:
         required: false
         default: false
         type: boolean
-  repository_dispatch:
-    types: [upm-release]
 
 permissions:
   contents: read
   pull-requests: read
 
 concurrency:
-  group: upm-release-${{ github.event.inputs.package || github.event.client_payload.package }}
+  group: upm-release-${{ inputs.package }}
   cancel-in-progress: false
 
 jobs:
   release:
     runs-on: ubuntu-latest
-    environment: ${{ github.event_name == 'workflow_dispatch' && inputs.phase != 'status' && 'release' || '' }}
+    environment: ${{ inputs.phase != 'status' && 'release' || '' }}
     env:
-      PACKAGE: ${{ inputs.package || github.event.client_payload.package }}
-      PHASE: ${{ github.event_name == 'workflow_dispatch' && inputs.phase || 'status' }}
-      UPM_SERVICE_ACCOUNT_KEY_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.phase != 'status' && secrets.UPM_SERVICE_ACCOUNT_KEY_ID || '' }}
-      UPM_SERVICE_ACCOUNT_KEY_SECRET: ${{ github.event_name == 'workflow_dispatch' && inputs.phase != 'status' && secrets.UPM_SERVICE_ACCOUNT_KEY_SECRET || '' }}
-      GH_TOKEN: ${{ github.event_name == 'workflow_dispatch' && inputs.phase != 'status' && secrets.RELEASE_PAT || github.token }}
-      RELEASE_ALLOW_REMOVALS: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_removals && '1' || '' }}
+      PACKAGE: ${{ inputs.package }}
+      PHASE: ${{ inputs.phase }}
+      UPM_SERVICE_ACCOUNT_KEY_ID: ${{ inputs.phase != 'status' && secrets.UPM_SERVICE_ACCOUNT_KEY_ID || '' }}
+      UPM_SERVICE_ACCOUNT_KEY_SECRET: ${{ inputs.phase != 'status' && secrets.UPM_SERVICE_ACCOUNT_KEY_SECRET || '' }}
+      GH_TOKEN: ${{ inputs.phase != 'status' && secrets.RELEASE_PAT || github.token }}
+      RELEASE_ALLOW_REMOVALS: ${{ inputs.allow_removals && '1' || '' }}
 
     steps:
       - name: Check out host repo with submodules
@@ -68,10 +65,6 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-
-      - name: Assert the release tooling checkout
-        run: |
-          test -f .agents/skills/unity-package-release/scripts/release.py
 
       - name: Verify the release identity and configure authenticated Git
         if: ${{ env.PHASE != 'status' }}

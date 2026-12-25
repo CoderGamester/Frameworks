@@ -15,6 +15,8 @@ jobs:
   frameworks-guardrails:
     name: Frameworks guardrails
     runs-on: ubuntu-latest
+    env:
+      PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
     steps:
       - name: Check out Frameworks and its recorded packages
         uses: actions/checkout@v7
@@ -28,24 +30,24 @@ jobs:
         with:
           python-version: "3.12"
       - name: Check the package catalog, samples and Unity versions
+        run: python3 -B Tools/verify-host-docs.py
+      - name: Check guide structure when guides, skills or package pins change
         run: |
-          python3 -B Tools/test-host-docs.py
-          python3 -B Tools/verify-host-docs.py
-      - name: Check guide structure and package boundaries
-        run: |
-          python3 -B Tools/lint-agent-guides.py --self-test
+          if git diff --quiet "$PR_BASE_SHA" HEAD -- 'AGENTS.md*' 'CLAUDE.md*' '*/AGENTS.md*' '*/CLAUDE.md*' \
+              .agents .claude 'Packages/com.gamelovers.*' Tools/lint-agent-guides.py; then exit 0; fi
           python3 -B Tools/lint-agent-guides.py
+      - name: Check package boundaries and changed source
+        run: |
           python3 -B Tools/verify-package-boundaries.py Packages/com.gamelovers.*
           python3 -B Tools/rcr-anchor-check.py
-      - name: Check changed source and tooling
-        env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
           python3 -B Tools/verify-changed-text.py --base "$PR_BASE_SHA" --head HEAD
-          python3 -B Tools/style-audit.py --base "$PR_BASE_SHA"
-          for script in Tools/*.sh; do bash -n "$script"; done
-      - name: Exercise the verifiers against passing and failing inputs
+          python3 -B Tools/style-audit.py --base "$PR_BASE_SHA" --warn-style
+      - name: Exercise verifiers when tooling changes
         run: |
+          if git diff --quiet "$PR_BASE_SHA" HEAD -- Tools .github '.agents/skills/*/scripts/*' '.agents/skills/*/workflows/*'; then exit 0; fi
+          for script in Tools/*.sh; do bash -n "$script"; done
+          python3 -B Tools/lint-agent-guides.py --self-test
+          python3 -B Tools/test-host-docs.py
           python3 -B Tools/test-package-boundaries.py
           python3 -B Tools/test-package-readme.py
           python3 -B Tools/test-unity-test-evidence.py
