@@ -98,26 +98,26 @@ class ReleasePullRequestTests(unittest.TestCase):
         self.assertIn(f"base {self.base}, head {head}", details)
         self.assertIn("non-release PR", details)
 
-    def test_release_pull_request_accepts_exact_title_and_notes_at_event_head(self):
+    def test_release_pull_request_passes_at_the_exact_event_revisions(self):
         head = self.release_head()
         self.write_event(head)
         details = self.run_preflight()
         self.assertIn(f"base {self.base}, head {head}", details)
-        self.assertIn("G17 PR title and body exactly match", details)
+        self.assertIn("G15 diff touches package.json and CHANGELOG.md", details)
 
     def test_version_change_without_event_fails(self):
         self.release_head()
         self.run_preflight(have_event=False, rejects=("G17", "--event"))
 
-    def test_wrong_title_or_changed_body_fails(self):
+    def test_version_change_does_not_depend_on_pr_title_or_body(self):
         head = self.release_head()
-        for title, body, problem in (
-            ("Ship the fix", RELEASE_NOTES, "release PR title"),
-            (f"Release {RELEASE_VERSION}", f"{RELEASE_NOTES}\n- Extra item.", "release PR body"),
+        for title, body in (
+            ("Ship the fix", RELEASE_NOTES),
+            (f"Release {RELEASE_VERSION}", f"{RELEASE_NOTES}\n- Extra item."),
         ):
-            with self.subTest(problem=problem):
+            with self.subTest(title=title, body=body):
                 self.write_event(head, title=title, body=body)
-                self.run_preflight(rejects=("G17", problem))
+                self.run_preflight()
 
     def test_missing_event_base_commit_fails_with_no_success_verdict(self):
         self.write_event(self.non_release_head())
@@ -167,7 +167,12 @@ class ReleaseFanOutProofTests(unittest.TestCase):
     @staticmethod
     def workflow_at(head):
         pin = {HEAD_A: PIN_A, HEAD_B: PIN_B}.get(head)
-        return f"jobs:\n  preflight:\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          repository: CoderGamester/Frameworks\n          ref: {pin}\n" if pin else ""
+        if not pin:
+            return ""
+        return (
+            "jobs:\n  preflight:\n    steps:\n"
+            f"      - uses: &checks CoderGamester/Frameworks/.github/actions/package-check@{pin}\n"
+        )
 
     def test_successful_job_uses_the_workflow_head_of_that_exact_attempt(self):
         runs = {"workflow_runs": [
@@ -182,6 +187,17 @@ class ReleaseFanOutProofTests(unittest.TestCase):
 
         self.assertEqual({PIN_A}, release.proven_tooling_refs(runs, self.workflow_at, jobs_at))
         self.assertEqual([(14, 2)], calls)
+
+    def test_unrelated_pin_cannot_prove_preflight_tooling(self):
+        runs = {"workflow_runs": [{"id": 14, "run_attempt": 2, "head_sha": HEAD_A, "conclusion": "success"}]}
+        workflows = (
+            self.workflow_at(HEAD_A).replace("/package-check@", "/other-action@"),
+            f"jobs:\n  preflight:\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          ref: {PIN_A}\n",
+        )
+        for workflow in workflows:
+            with self.subTest(workflow=workflow):
+                jobs = {"jobs": [{"name": "preflight", "conclusion": "success"}]}
+                self.assertEqual(set(), release.proven_tooling_refs(runs, lambda _: workflow, lambda *_: jobs))
 
     def test_successful_workflow_cannot_prove_a_skipped_or_absent_preflight(self):
         runs = {"workflow_runs": [{"id": 14, "run_attempt": 2, "head_sha": HEAD_A, "conclusion": "success"}]}

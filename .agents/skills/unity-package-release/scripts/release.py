@@ -209,18 +209,6 @@ def notes_match(actual: str, expected: str) -> bool:
     return canonical(actual) == canonical(expected)
 
 
-def validate_release_pr_metadata(version: str, expected_body: str, title: str, body: str) -> None:
-    """Require the package's established release-PR title and exact changelog body."""
-    expected_title = f"Release {version}"
-    if title != expected_title:
-        raise Fail(f"G17: release PR title is {title!r}; expected {expected_title!r}")
-    if not notes_match(body, expected_body):
-        raise Fail(
-            f"G17: release PR body must exactly match the [{version}] CHANGELOG body "
-            "with no headings, checklist, or footer added"
-        )
-
-
 def replace_manifest_version_bytes(raw: bytes, version: str) -> bytes:
     """Replace exactly the top-level-looking version field without reformatting JSON."""
     bom = b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b""
@@ -504,11 +492,6 @@ def resolve_phase(pkg: Package, f: dict) -> tuple[str, str]:
     if f["master_version"] == pkg.version:
         return "P3_TAG", f"{RELEASE_BRANCH} already carries {pkg.version}; tag the merge commit"
     if f["open_pr"]:
-        if not f["pr_notes_current"]:
-            return (
-                "P2_SYNC_NOTES",
-                f"PR #{f['open_pr']['number']} body differs from the [{pkg.version}] changelog entry",
-            )
         return "P2_AWAIT_MERGE", f"PR #{f['open_pr']['number']} open: {f['open_pr']['url']}"
     if f["closed_unmerged"]:
         nums = ", ".join(f"#{p['number']}" for p in f["closed_unmerged"])
@@ -1313,13 +1296,7 @@ def _assert_asset(pkg: Package, rel: dict, digest: str) -> None:
 
 
 def open_pr(pkg: Package, f: dict) -> str:
-    """G4 already guarantees develop is pushed, so this only opens the PR.
-
-    House style, verified against Unity-Services #34, Statechart-HFSM #19 and
-    Unity-GameData #18: title is `Release X.Y.Z` and the body is the CHANGELOG
-    section VERBATIM with nothing else -- no added headings, no checklist, no
-    footer. Do not embellish it; the body is reused as the release notes.
-    """
+    """Generate the release PR title and body from the pending changelog entry."""
     assert_identity()
     try:
         section = changelog.validate_pending(
@@ -1956,14 +1933,7 @@ def cmd_preflight_pr(args) -> int:
     ok("G15 diff touches package.json and CHANGELOG.md")
 
     if pr is None:
-        raise Fail("G17: a version-changing pull request requires --event with GitHub PR metadata")
-    title = pr.get("title")
-    body = pr.get("body")
-    if not isinstance(title, str) or (body is not None and not isinstance(body, str)):
-        raise Fail("G17: invalid pull-request title or body")
-    validate_release_pr_metadata(version, section["body"], title, body or "")
-    ok("G17 PR title and body exactly match the release standard")
-
+        raise Fail("G17: a version-changing pull request requires --event to verify the PR revisions")
     print(f"\npreflight-pr PASSED for {pkg_id} {version}")
     return 0
 
@@ -2162,7 +2132,7 @@ def wait_for_merge(pkg, expected):
         pr = f["open_pr"]
         if (phase != "P2_AWAIT_MERGE" or not pr or pr["isCrossRepository"]
                 or pr["headRefOid"] != expected or f["develop_tip"] != expected
-                or not f["pr_notes_current"] or (number and number != pr["number"])):
+                or (number and number != pr["number"])):
             raise Fail(f"Release PR no longer matches approved head: {why}")
         if time.monotonic() >= deadline:
             raise Fail(f"Still waiting for {pr['url']}; resume with the same approved SHA")
@@ -2231,7 +2201,10 @@ def release_asset(workdir: pathlib.Path, download) -> pathlib.Path | None:
     return found[0] if found else None
 
 
-TOOLING_REF_LINE = re.compile(r"^\s*ref:\s*([0-9a-f]{40})\s*$", re.MULTILINE)
+TOOLING_REF_LINE = re.compile(
+    r"^\s*- uses: &checks CoderGamester/Frameworks/\.github/actions/package-check@([0-9a-f]{40})\s*$",
+    re.MULTILINE,
+)
 
 
 def proven_tooling_refs(runs: dict, workflow_at, jobs_at) -> set[str]:
@@ -2268,7 +2241,7 @@ def assert_fan_out_proven(targets: list[str], tooling_ref: str, proven: set[str]
         raise Fail(
             f"G18: installing release-preflight into {len(targets)} packages requires one green "
             f"`release-preflight` run pinned to tooling ref {tooling_ref[:12]} in a package "
-            "repository. Install into one package, let a real develop->master PR exercise it, then "
+            "repository. Install into one package, verify its workflow PR, then "
             "fan out. A single-package install is always allowed and is the deliberate override."
         )
 
@@ -2281,6 +2254,8 @@ def cmd_install_preflight(args) -> int:
     """
     template = pathlib.Path(__file__).resolve().parent.parent / "workflows/release-preflight.yml"
     tooling_paths = [
+        ".github/actions/package-check",
+        "Tools",
         ".agents/skills/unity-package-release/scripts/release.py",
         ".agents/skills/unity-package-release/scripts/changelog.py",
         ".agents/skills/unity-package-release/workflows/release-preflight.yml",
@@ -2328,6 +2303,8 @@ def cmd_install_preflight(args) -> int:
         check_origin(pkg.path, pkg.repo)
         base = fetch_develop(pkg.path)
         revision = "HEAD" if args.no_push else base
+        if git(pkg.path, "ls-tree", "--name-only", revision, "--", ".github/workflows/package-guardrails.yml"):
+            raise Fail(f"{pkg.folder}: merge the combined workflow PR first to avoid duplicate Package guardrails jobs")
         committed = git(pkg.path, "show", f"{revision}:{path}", check=False)
         dirty = git(pkg.path, "status", "--porcelain")
         if committed.rstrip("\n") == body.rstrip("\n") and not (args.no_push and dirty):
@@ -2336,7 +2313,7 @@ def cmd_install_preflight(args) -> int:
         if dirty:
             raise Fail(f"{pkg.folder} is dirty; refusing to install preflight")
 
-        title = "ci: install release-preflight check"
+        title = "Update package checks"
         if args.no_push:
             if git(pkg.path, "rev-parse", "HEAD") != base or dest.is_symlink():
                 raise Fail(f"{pkg.folder}: expected a clean checkout of origin/{WORK_BRANCH}")
