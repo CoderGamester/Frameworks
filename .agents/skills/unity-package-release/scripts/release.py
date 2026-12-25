@@ -2331,11 +2331,13 @@ def cmd_install_preflight(args) -> int:
         path = ".github/workflows/release-preflight.yml"
         check_origin(pkg.path, pkg.repo)
         base = fetch_develop(pkg.path)
-        committed = git(pkg.path, "show", f"{base}:{path}", check=False)
-        if committed.rstrip("\n") == body.rstrip("\n"):
+        revision = "HEAD" if args.no_push else base
+        committed = git(pkg.path, "show", f"{revision}:{path}", check=False)
+        dirty = git(pkg.path, "status", "--porcelain")
+        if committed.rstrip("\n") == body.rstrip("\n") and not (args.no_push and dirty):
             note(f"{pkg.folder}: already up to date")
             continue
-        if git(pkg.path, "status", "--porcelain"):
+        if dirty:
             raise Fail(f"{pkg.folder} is dirty; refusing to install preflight")
 
         title = "ci: install release-preflight check"

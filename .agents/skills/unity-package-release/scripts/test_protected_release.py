@@ -126,6 +126,24 @@ class ProtectedRelease(unittest.TestCase):
         self.assertEqual(release.host_pointer(self.root, self.folder), "b" * 40)
         self.assertEqual(self.git("rev-parse", "HEAD"), self.base)
 
+    def test_install_preflight_no_push_reuses_local_commit(self):
+        package_root = self.root.with_name("package")
+        self.git("clone", "-q", str(self.remote), str(package_root))
+        package = SimpleNamespace(folder=self.folder, path=package_root, repo=self.repo)
+        args = SimpleNamespace(packages=[self.folder], no_push=True)
+        remote_refs = self.git("show-ref", at=self.remote)
+
+        with patch.object(release, "Package", return_value=package), \
+             patch.object(release, "host_root", return_value=self.root):
+            self.assertEqual(release.cmd_install_preflight(args), 0)
+            installed = self.git("rev-parse", "HEAD", at=package_root)
+            self.assertEqual(self.git("rev-parse", "HEAD^", at=package_root), self.base)
+            self.assertEqual(self.git("show-ref", at=self.remote), remote_refs)
+
+            self.assertEqual(release.cmd_install_preflight(args), 0)
+            self.assertEqual(self.git("rev-parse", "HEAD", at=package_root), installed)
+            self.assertEqual(self.git("show-ref", at=self.remote), remote_refs)
+
 
 class Completion(unittest.TestCase):
     def test_waiting_host_pin_returns_after_one_proposal(self):
