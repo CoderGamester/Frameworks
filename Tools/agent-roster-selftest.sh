@@ -190,8 +190,17 @@ fi
 cursor_output="$(run_event join cursor '{"conversation_id":"c1","cursor_version":"2026.3"}')"
 expect_contains "Cursor join emits Cursor context shape" "$cursor_output" '"additional_context"'
 expect_contains "a second session sees its peer" "$cursor_output" 'claude-s1'
-# The snapshot is injected before any skill trigger matches, so it carries the coordination route.
-expect_contains "the peer snapshot names the coordination skill" "$cursor_output" 'multi-agent-session'
+expect_contains "the peer snapshot points to the host guide" "$cursor_output" 'AGENTS.md'
+if [[ -f "$ProjectRoot/AGENTS.md" ]]; then
+  pass "the host guide exists in this checkout"
+else
+  fail "the host guide is missing at $ProjectRoot/AGENTS.md"
+fi
+if [[ "$cursor_output" == *multi-agent-session* ]]; then
+  fail "the peer snapshot still names multi-agent-session"
+else
+  pass "the peer snapshot omits the obsolete skill"
+fi
 
 cursor_output="$(
   printf '%s' '{"conversation_id":"c2","cursor_version":"2026.3"}' \
