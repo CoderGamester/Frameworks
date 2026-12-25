@@ -229,7 +229,6 @@ def rollout(root: Path, *, apply: bool, pilot_only: bool, wait_seconds: int) -> 
     tooling_ref = latest_tooling_commit(root)
     template = release.git_bytes(root, "show", f"HEAD:{TEMPLATE_PATH}")
     updates = {}
-    pilot_workflow = b""
     for package, repo in PACKAGES.items():
         base = develop_tip(repo)
         before = workflow_at(repo, base)
@@ -237,31 +236,42 @@ def rollout(root: Path, *, apply: bool, pilot_only: bool, wait_seconds: int) -> 
             installed, after = pinned_workflow(before, template, tooling_ref)
         except release.Fail as exc:
             raise release.Fail(f"{repo}: {exc}") from exc
+        update = PinUpdate(package, base, before, after)
         if package == PILOT:
-            pilot_workflow = after
+            pilot = update
+            pilot_pin = installed
         if not tooling_changed(root, installed, tooling_ref):
             continue
         if release.git(root, "merge-base", installed, tooling_ref) != installed:
             raise release.Fail(f"{repo}: tooling pin {installed} is not an ancestor of {tooling_ref}")
-        updates[package] = PinUpdate(package, base, before, after)
+        updates[package] = update
 
     if not updates:
         print(f"Package checks are up to date at {tooling_ref}")
         return
+    branch = f"release/preflight-{tooling_ref[:12]}"
+    if PILOT not in updates:
+        proposal = existing_proposal(PACKAGES[PILOT], branch, pilot.after)
+        if proposal is not None:
+            print(f"GameData: reusing PR #{proposal['number']} for {branch}")
+        else:
+            missing_pilot = f"GameData has no matching pilot for {branch}."
+            if pilot.before == pilot.after:
+                raise release.Fail(f"{missing_pilot} Its workflow already pins {tooling_ref}.")
+            if release.git(root, "merge-base", pilot_pin, tooling_ref) != pilot_pin:
+                raise release.Fail(f"{missing_pilot} GameData pin {pilot_pin} is not an ancestor of {tooling_ref}.")
+            updates = {PILOT: pilot, **updates}
     print(f"Package-check candidate {tooling_ref}: {', '.join(updates)}")
     if not apply:
         print("Read-only plan. Follower proposals require both checks on the GameData pilot.")
         return
     release.check_origin(root, release.HOST_REPO)
-    branch = f"release/preflight-{tooling_ref[:12]}"
     if PILOT in updates:
         reuse_or_publish(root, updates[PILOT], branch, tooling_ref)
     if pilot_only:
-        if PILOT not in updates:
-            print("GameData already uses equivalent package checks.")
         print("GameData pilot only. Follower proposals are disabled for this run.")
         return
-    wait_for_pilot(branch, pilot_workflow, wait_seconds)
+    wait_for_pilot(branch, pilot.after, wait_seconds)
     for package, update in updates.items():
         if package != PILOT:
             reuse_or_publish(root, update, branch, tooling_ref)
