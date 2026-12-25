@@ -190,6 +190,76 @@ class StyleAuditPolicyTests(unittest.TestCase):
         """)
         self.assertEqual({}, self.audit(path)["findings"])
 
+    def test_undocumented_public_comparison_operators_are_reported_by_symbol(self):
+        path = self.write_source("Runtime", "Measure.cs", """
+            namespace Fixture
+            {
+                /// <summary>A numeric measurement.</summary>
+                public struct Measure
+                {
+                    public int Value;
+
+                    public static bool operator ==(Measure left, Measure right)
+                    {
+                        return left.Value == right.Value;
+                    }
+
+                    public static bool operator !=(Measure left, Measure right) => !(left == right);
+                    public static bool operator <=(Measure left, Measure right) => left.Value <= right.Value;
+                    public static bool operator >=(Measure left, Measure right) => left.Value >= right.Value;
+                }
+            }
+        """)
+        report = self.audit(path, expected=1)
+        self.assertEqual({"E"}, set(report["findings"]))
+        self.assertCountEqual(["Measure.==", "Measure.!=", "Measure.<=", "Measure.>="],
+                              [name for _, _, name in report["findings"]["E"]])
+        self.assertEqual(report["findings"], self.audit(path, warn_style=True)["findings"])
+
+    def test_documented_public_comparison_operators_are_accepted(self):
+        path = self.write_source("Runtime", "Measure.cs", """
+            namespace Fixture
+            {
+                /// <summary>A numeric measurement.</summary>
+                public struct Measure
+                {
+                    public int Value;
+
+                    /// <summary>Compares measurements by value.</summary>
+                    public static bool operator ==(Measure left, Measure right) => left.Value == right.Value;
+
+                    /// <summary>Reports whether the measurements differ.</summary>
+                    public static bool operator !=(Measure left, Measure right) => !(left == right);
+
+                    /// <summary>Includes the upper bound.</summary>
+                    public static bool operator <=(Measure left, Measure right) => left.Value <= right.Value;
+
+                    /// <summary>Includes the lower bound.</summary>
+                    public static bool operator >=(Measure left, Measure right) => left.Value >= right.Value;
+                }
+            }
+        """)
+        self.assertEqual({}, self.audit(path)["findings"])
+
+    def test_operator_like_text_does_not_change_field_or_method_classification(self):
+        path = self.write_source("Runtime", "OperatorNames.cs", """
+            namespace Fixture
+            {
+                /// <summary>Provides a naming control for the style checker.</summary>
+                public class OperatorNames
+                {
+                    private static readonly int result = @operator(3);
+                    private string _example = "operator <=(";
+
+                    public static int @operator(int value) => value;
+                }
+            }
+        """)
+        report = self.audit(path, expected=1)
+        self.assertEqual({"O": {"OperatorNames.result"}, "H": {"OperatorNames.operator"}},
+                         {rule: {name for _, _, name in locations}
+                          for rule, locations in report["findings"].items()})
+
     def test_unescaped_xml_is_rejected(self):
         path = self.write_source("Editor", "BrokenXml.cs", """
             namespace Fixture.Editor
