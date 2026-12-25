@@ -388,6 +388,15 @@ def remote_version(pkg: Package, ref: str) -> str | None:
         return None
 
 
+def tag_matches_release(path: pathlib.Path, tag_sha: str, merge: str, source: str) -> bool:
+    tagged_commit = git(path, "rev-parse", "--verify", "--end-of-options",
+                        f"{tag_sha}^{{commit}}", check=False)
+    if tagged_commit != merge:
+        return False
+    trees = git(path, "rev-parse", f"{merge}^{{tree}}", f"{source}^{{tree}}", check=False).splitlines()
+    return len(trees) == 2 and trees[0] == trees[1]
+
+
 def facts(pkg: Package) -> dict:
     check_origin(pkg.path, pkg.repo)
     fetch(pkg)
@@ -457,7 +466,11 @@ def facts(pkg: Package) -> dict:
         "develop_tip": develop_tip,
         "release_source": release_source,
         "pointer": pointer,
-        "pointer_current": bool(release_source and pointer == release_source),
+        "pointer_current": bool(
+            release_source and tag_sha
+            and tag_matches_release(pkg.path, tag_sha, master_tip, release_source)
+            and host_pin_current(pkg.path, release_source, pointer)
+        ),
         "tarball_present": pkg.tarball.is_file(),
     }
 
@@ -1429,6 +1442,36 @@ def host_pointer(root, folder):
     if entry[:2] != ["160000", "commit"]:
         raise Fail(f"Missing host gitlink for {folder}")
     return entry[2]
+
+
+def host_pin_current(path: pathlib.Path, release_source: str | None, pointer: str | None) -> bool:
+    """Accept the packaged source or a descendant with only workflow file changes."""
+    if not release_source or not pointer:
+        return False
+    if pointer == release_source:
+        return True
+    if git(path, "cat-file", "-t", pointer, check=False) != "commit":
+        return False
+    if git(path, "merge-base", release_source, pointer, check=False) != release_source:
+        return False
+
+    try:
+        changed = git_bytes(path, "diff", "--raw", "-z", "--no-renames", "--no-ext-diff",
+                            "--ignore-submodules=none", release_source, pointer, "--")
+    except Fail:
+        return False
+
+    fields = changed.split(b"\0")
+    if len(fields) < 3 or len(fields) % 2 == 0 or fields[-1]:
+        return False
+    file_modes = {b"000000", b"100644", b"100755"}
+    for header, name in zip(fields[::2], fields[1::2]):
+        metadata = header[1:].split()
+        if (not name.startswith(b".github/workflows/") or len(metadata) != 5
+                or metadata[0] not in file_modes or metadata[1] not in file_modes
+                or metadata[-1] not in (b"A", b"D", b"M")):
+            return False
+    return True
 
 
 def propose_change(root, repo, base, branch, title, changes):
