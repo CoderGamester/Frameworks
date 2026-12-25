@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Track live agent sessions across sibling checkouts on this machine, keyed by checkout root."""
 
+# BEGIN MANAGED AGENT ROSTER CORE
+# Core SHA-256: dba7da11bfa63eae7631bf890aa45ae8ac3ed25c48000b068308fb8c837ed590
 from __future__ import annotations
 
 import argparse
@@ -14,11 +16,11 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 HOSTS = ("claude", "codex", "cursor")
 SAFE_ID = re.compile(r"\A[A-Za-z0-9_-]{1,128}\Z")
@@ -27,6 +29,13 @@ MAX_CONTEXT_LENGTH = 8_000
 MUTATION_LOCK_TIMEOUT_SECONDS = 1.0
 MUTATION_LOCK_RETRY_SECONDS = 0.02
 ABANDONED_LOCK_GRACE_SECONDS = 2.0
+
+
+class RosterPolicy(NamedTuple):
+    state_prefix: str
+    peer_handoff: str
+    default_repo_root: Path
+    setup_context: Callable[[Path], str] | None = None
 
 
 def utc_now() -> str:
@@ -87,16 +96,18 @@ def state_user() -> str:
     return re.sub(r"[^A-Za-z0-9_.-]", "_", candidate)
 
 
-def resolve_state_dir(override: str | None) -> Path:
+def resolve_state_dir(override: str | None, state_prefix: str) -> Path:
     if override:
         return Path(override).expanduser()
     configured = os.environ.get("AGENT_ROSTER_STATE_DIR")
     if configured:
         return Path(configured).expanduser()
-    return Path(os.environ.get("TMPDIR") or tempfile.gettempdir()) / f"agent-roster-{state_user()}"
+    return Path(os.environ.get("TMPDIR") or tempfile.gettempdir()) / f"{state_prefix}-{state_user()}"
 
 
-def resolve_repo_root(override: str | None, payload: dict[str, Any]) -> Path:
+def resolve_repo_root(
+    override: str | None, payload: dict[str, Any], default_repo_root: Path
+) -> Path:
     if override:
         candidate = Path(override).expanduser().resolve()
     else:
@@ -106,7 +117,7 @@ def resolve_repo_root(override: str | None, payload: dict[str, Any]) -> Path:
         candidate = (
             Path(str(payload_root)).expanduser().resolve()
             if payload_root
-            else Path(__file__).resolve().parent.parent
+            else default_repo_root
         )
     top_level = run_git(candidate, "rev-parse", "--show-toplevel")
     return Path(top_level).resolve() if top_level else candidate
@@ -343,9 +354,7 @@ def describe_entry(entry: dict[str, Any]) -> str:
     intent = str(rendered.get("intent") or "intent not declared")
     paths = rendered["checkout_paths_changed_since_join"]
     if paths:
-        # Set difference over the dirty checkout, so authorship never enters the computation. Earlier
-        # wording ("changed since join with authorship unknown") read as attribution to every session
-        # that saw it, and three peers in one evening each believed the others held these paths.
+        # A dirty-path difference describes the checkout and carries no authorship.
         path_text = (
             "paths dirty in this shared checkout since this session joined — any session or the user may "
             f"have changed them, NOT attributable to this one: {', '.join(paths[:12])}")
@@ -360,20 +369,21 @@ def describe_entry(entry: dict[str, Any]) -> str:
     )
 
 
-def session_context(key: str, entries: list[dict[str, Any]]) -> str:
+def session_context(
+    key: str, entries: list[dict[str, Any]], root: Path, policy: RosterPolicy
+) -> str:
     peers = [entry for entry in entries if entry.get("key") != key]
     if not peers:
         text = f"Agent roster snapshot: {key} is the only live agent session currently visible on this machine."
     else:
         lines = [f"Agent roster snapshot for {key}: {len(peers)} other live session(s) are visible."]
         lines.extend(describe_entry(entry) for entry in peers)
-        # The snapshot is injected before any skill trigger matches, so it is the only place a
-        # session learns it has peers at the moment that fact first matters.
-        lines.append(
-            "Load `multi-agent-session` before editing shared files; `git status --short` plus "
-            "`python3 Tools/agent-roster.py roster` is the probe for a path that changed under you."
-        )
+        lines.append(policy.peer_handoff)
         text = "\n".join(lines)
+    if policy.setup_context is not None:
+        setup_text = policy.setup_context(root)
+        if setup_text:
+            text = f"{setup_text}\n\n{text}"
     return text[:MAX_CONTEXT_LENGTH]
 
 
@@ -396,15 +406,17 @@ def emit_join_context(host: str, text: str) -> None:
         sys.stdout.write(f"{text}\n")
 
 
-def handle_join(arguments: argparse.Namespace, payload: dict[str, Any], host: str) -> None:
+def handle_join(
+    arguments: argparse.Namespace, payload: dict[str, Any], host: str, policy: RosterPolicy
+) -> None:
     if is_subagent(payload):
         return
     key = conversation_key(host, payload)
     if key is None:
         return
 
-    state_dir = resolve_state_dir(arguments.state_dir)
-    root = resolve_repo_root(arguments.repo_root, payload)
+    state_dir = resolve_state_dir(arguments.state_dir, policy.state_prefix)
+    root = resolve_repo_root(arguments.repo_root, payload, policy.default_repo_root)
     branch, head, paths = repository_snapshot(root)
     now = utc_now()
     with mutation_lock(state_dir):
@@ -424,16 +436,19 @@ def handle_join(arguments: argparse.Namespace, payload: dict[str, Any], host: st
         }
         write_entry(path, entry)
         live_entries(state_dir, reap=True)
-    emit_join_context(host, session_context(key, live_entries(state_dir, reap=False)))
+    entries = live_entries(state_dir, reap=False)
+    emit_join_context(host, session_context(key, entries, root, policy))
 
 
-def handle_leave(arguments: argparse.Namespace, payload: dict[str, Any], host: str) -> None:
+def handle_leave(
+    arguments: argparse.Namespace, payload: dict[str, Any], host: str, policy: RosterPolicy
+) -> None:
     if is_subagent(payload):
         return
     key = conversation_key(host, payload)
     if key is None:
         return
-    state_dir = resolve_state_dir(arguments.state_dir)
+    state_dir = resolve_state_dir(arguments.state_dir, policy.state_prefix)
     if not prepare_state_dir(state_dir, create=False):
         return
     with mutation_lock(state_dir):
@@ -441,13 +456,15 @@ def handle_leave(arguments: argparse.Namespace, payload: dict[str, Any], host: s
         live_entries(state_dir, reap=True)
 
 
-def handle_beat(arguments: argparse.Namespace, payload: dict[str, Any], host: str) -> None:
+def handle_beat(
+    arguments: argparse.Namespace, payload: dict[str, Any], host: str, policy: RosterPolicy
+) -> None:
     if is_subagent(payload):
         return
     key = conversation_key(host, payload)
     if key is None:
         return
-    state_dir = resolve_state_dir(arguments.state_dir)
+    state_dir = resolve_state_dir(arguments.state_dir, policy.state_prefix)
     if not prepare_state_dir(state_dir, create=False):
         return
     with mutation_lock(state_dir):
@@ -460,8 +477,8 @@ def handle_beat(arguments: argparse.Namespace, payload: dict[str, Any], host: st
         live_entries(state_dir, reap=True)
 
 
-def handle_roster(arguments: argparse.Namespace) -> None:
-    state_dir = resolve_state_dir(arguments.state_dir)
+def handle_roster(arguments: argparse.Namespace, policy: RosterPolicy) -> None:
+    state_dir = resolve_state_dir(arguments.state_dir, policy.state_prefix)
     entries = (
         [with_current_paths(entry) for entry in live_entries(state_dir, reap=False)]
         if prepare_state_dir(state_dir, create=False)
@@ -478,12 +495,14 @@ def handle_roster(arguments: argparse.Namespace) -> None:
         print(describe_entry(entry))
 
 
-def handle_intent(arguments: argparse.Namespace, payload: dict[str, Any], host: str) -> None:
-    state_dir = resolve_state_dir(arguments.state_dir)
+def handle_intent(
+    arguments: argparse.Namespace, payload: dict[str, Any], host: str, policy: RosterPolicy
+) -> None:
+    state_dir = resolve_state_dir(arguments.state_dir, policy.state_prefix)
     if not prepare_state_dir(state_dir, create=False):
         raise ValueError("no live agent sessions")
     key = arguments.key or conversation_key(host, payload)
-    root = str(resolve_repo_root(arguments.repo_root, payload))
+    root = str(resolve_repo_root(arguments.repo_root, payload, policy.default_repo_root))
     with mutation_lock(state_dir):
         candidates = live_entries(state_dir, reap=True)
         if key is None:
@@ -526,7 +545,7 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
     return arguments
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str], policy: RosterPolicy) -> int:
     arguments = parse_arguments(argv)
     try:
         if arguments.classify_entry is not None:
@@ -534,7 +553,7 @@ def main(argv: list[str]) -> int:
             return 0
 
         if arguments.command == "roster":
-            handle_roster(arguments)
+            handle_roster(arguments, policy)
             return 0
         if arguments.command is None:
             raise ValueError("a command is required")
@@ -547,13 +566,23 @@ def main(argv: list[str]) -> int:
             "beat": handle_beat,
             "intent": handle_intent,
         }
-        handlers[arguments.command](arguments, payload, host)
+        handlers[arguments.command](arguments, payload, host, policy)
     except Exception as error:
         if arguments.strict:
             raise
         print(f"agent roster unavailable: {error}", file=sys.stderr)
     return 0
 
+# END MANAGED AGENT ROSTER CORE
+
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    policy = RosterPolicy(
+        state_prefix="agent-roster",
+        peer_handoff=(
+            "Read root `AGENTS.md` before editing shared files. Run `git status --short` and "
+            "`python3 Tools/agent-roster.py roster` to investigate a path change in the shared checkout."
+        ),
+        default_repo_root=Path(__file__).resolve().parent.parent,
+    )
+    raise SystemExit(main(sys.argv[1:], policy))
