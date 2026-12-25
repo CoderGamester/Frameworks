@@ -16,6 +16,10 @@ runs:
     - uses: actions/setup-python@v7
       with:
         python-version: '3.12'
+    - uses: actions/setup-dotnet@v6
+      if: inputs.preflight != 'true'
+      with:
+        global-json-file: ${{ github.action_path }}/../../../Tools/UnusedAssignments/global.json
     - name: Check package changes
       if: inputs.preflight != 'true'
       shell: bash

@@ -37,6 +37,7 @@ obj
 *.svd
 *.userprefs
 *.csproj
+!/Tools/UnusedAssignments/UnusedAssignments.csproj
 *.pidb
 *.suo
 *.sln
