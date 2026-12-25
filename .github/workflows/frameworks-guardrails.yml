@@ -65,3 +65,4 @@ jobs:
           python3 -B Tools/rcr-anchor-check.py --self-test
           python3 -B Tools/check-package-version.py --self-test
           python3 -B -m unittest discover -s .agents/skills/unity-package-release/scripts -p test_package_check_rollout.py
+          python3 -B -m unittest discover -s .agents/skills/unity-package-release/scripts -p test_host_pins.py
