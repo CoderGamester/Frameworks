@@ -2,7 +2,7 @@
 # Run the Unity suites serially. Use the same FRAMEWORKS_TEST_RUN_ID for the
 # Editor and batch halves when comparing their PlayMode reports.
 #
-# Usage: Tools/test-all.sh {batch|editor-open|editor|editor-save [report.xml]|compare}
+# Usage: Tools/test-all.sh {batch|editor-open|editor|editor-manual|editor-save [report.xml]|compare}
 # Choose the run ID before preparing both halves. A standalone batch or editor
 # invocation can also allocate an ID and print it for later commands.
 set -euo pipefail
@@ -88,7 +88,7 @@ case "$run_id" in
   *[!A-Za-z0-9_-]*) echo "Invalid FRAMEWORKS_TEST_RUN_ID" >&2; exit 2 ;;
 esac
 case "$action" in
-  editor|batch)
+  editor|editor-manual|batch)
     if [ -z "$run_id" ]; then
       mkdir -p .test-all/runs
       run_dir=$(mktemp -d ".test-all/runs/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")
@@ -98,7 +98,7 @@ case "$action" in
   editor-save|compare)
     [ -n "$run_id" ] || { echo "Set FRAMEWORKS_TEST_RUN_ID to the ID printed when you started the run" >&2; exit 2; }
     ;;
-  *) echo "usage: $0 {batch|editor-open|editor|editor-save [report.xml]|compare}" >&2; exit 2 ;;
+  *) echo "usage: $0 {batch|editor-open|editor|editor-manual|editor-save [report.xml]|compare}" >&2; exit 2 ;;
 esac
 
 out=".test-all/runs/$run_id"
@@ -145,6 +145,46 @@ batch)
   exit "$status"
   ;;
 editor)
+  if [ -n "$(editor_pid)" ]; then
+    echo "Project already open. Use an isolated copy or editor-manual with the existing Editor." >&2
+    exit 1
+  fi
+  mkdir -p "$out" "$batch_dir"
+  phase=editor-PlayMode
+  result="$batch_dir/$phase.xml"
+  log="$out/$phase.log"
+  for file in "$result" "$log" "$out/$phase.xml" "$out/$phase.inputs.json" "$out/$phase.receipt.json"; do
+    [ ! -e "$file" ] || { echo "Editor attempt already exists. Allocate a fresh run ID." >&2; exit 1; }
+  done
+  # Capture inputs before launch. exec keeps the recorded PID through Unity startup and domain reloads.
+  bash -ec '
+    python3 -B Tools/test-result-evidence.py start "$PWD" "$1" editor-PlayMode --pid "$$"
+    shift
+    exec "$@"
+  ' editor "$out" "$UNITY" -runTests -projectPath "$PWD" -testPlatform PlayMode \
+    -testResults "$PWD/$result" -logFile "$PWD/$log" &
+  unity_pid=$!
+  for _ in $(seq 1 180); do
+    [ "$(editor_pid)" = "$unity_pid" ] && break
+    kill -0 "$unity_pid" 2>/dev/null || break
+    sleep 1
+  done
+  if [ "$(editor_pid)" != "$unity_pid" ] || ! verify_editor_version "$unity_pid" "$UNITY"; then
+    echo "Could not verify the Editor and its project lock. See $log." >&2
+    exit 1
+  fi
+  unity_status=0
+  wait "$unity_pid" || unity_status=$?
+  if [ -s "$result" ]; then
+    cp -p "$result" "$out/$phase.xml"
+  fi
+  if [ "$unity_status" -ne 0 ]; then
+    echo "$phase: Unity exited $unity_status. See $log." >&2
+    exit 1
+  fi
+  evidence finish "$PWD" "$out" "$phase"
+  ;;
+editor-manual)
   open_editor
   mkdir -p "$out"
   editor_process=$(editor_pid)
@@ -155,7 +195,7 @@ editor)
   echo "  FRAMEWORKS_TEST_RUN_ID=$run_id Tools/test-all.sh editor-save /path/to/report.xml"
   ;;
 editor-save)
-  [ -f "$out/editor-PlayMode.inputs.json" ] || { echo "Prepare the Editor attempt with Tools/test-all.sh editor first" >&2; exit 1; }
+  [ -f "$out/editor-PlayMode.inputs.json" ] || { echo "Prepare manual export with Tools/test-all.sh editor-manual first" >&2; exit 1; }
   [ ! -e "$out/editor-PlayMode.receipt.json" ] || { echo "This Editor report was already validated" >&2; exit 1; }
   report="${2:-$editor_results}"
   saved="$out/editor-PlayMode.xml"

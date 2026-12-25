@@ -31,8 +31,10 @@ class StyleAuditPolicyTests(unittest.TestCase):
         path.write_text(textwrap.dedent(source).lstrip("\n"), encoding="utf-8")
         return relative
 
-    def audit(self, *files, expected=0):
+    def audit(self, *files, expected=0, warn_style=False):
         args = [sys.executable, "-B", str(SCRIPT), "--root", str(self.project), "--json", str(self.report)]
+        if warn_style:
+            args.append("--warn-style")
         for file in files:
             args.extend(("--path", str(file)))
         result = subprocess.run(args, text=True, capture_output=True, check=False)
@@ -197,6 +199,8 @@ class StyleAuditPolicyTests(unittest.TestCase):
             }
         """)
         self.assertEqual({"Importer"}, self.findings_for("Q", path))
+        report = self.audit(path, expected=1, warn_style=True)
+        self.assertIn("Q", report["findings"])
 
     def test_inheritdoc_from_a_documented_contract_is_accepted(self):
         path = self.write_source("Editor", "Inheritance.cs", """
@@ -251,8 +255,10 @@ class StyleAuditPolicyTests(unittest.TestCase):
     def test_undecodable_input_fails_instead_of_disappearing(self):
         path = self.write_source("Runtime", "Undecodable.cs", "")
         (self.project / path).write_bytes(b"\xff")
-        report = self.audit(path, expected=1)
-        self.assertEqual([str(path)], [name for name, _ in report["parse_errors"]])
+        for warn_style in (False, True):
+            with self.subTest(warn_style=warn_style):
+                report = self.audit(path, expected=1, warn_style=warn_style)
+                self.assertEqual([str(path)], [name for name, _ in report["parse_errors"]])
 
     def test_csharp_nine_syntax_rules_detect_real_violations(self):
         goto_file = self.write_source("Runtime", "Jump.cs", """
@@ -280,6 +286,10 @@ class StyleAuditPolicyTests(unittest.TestCase):
         report = self.audit(goto_file, file_scoped, global_using, expected=1)
         self.assertEqual({str(goto_file)}, {name for name, _, _ in report["findings"]["R"]})
         self.assertEqual({str(file_scoped), str(global_using)}, {name for name, _, _ in report["findings"]["S"]})
+        for path, rule in ((goto_file, "R"), (file_scoped, "S"), (global_using, "S")):
+            with self.subTest(path=path):
+                report = self.audit(path, expected=1, warn_style=True)
+                self.assertIn(rule, report["findings"])
 
     def test_private_field_constant_and_method_naming_rules_are_gated(self):
         path = self.write_source("Runtime", "PrivateNaming.cs", """
@@ -298,6 +308,21 @@ class StyleAuditPolicyTests(unittest.TestCase):
         for rule, member in (("O", "value"), ("P", "_limit"), ("T", "lowerCase")):
             with self.subTest(rule=rule):
                 self.assertEqual({f"PrivateNaming.{member}"}, {name for _, _, name in report["findings"][rule]})
+
+    def test_warn_style_keeps_reporting_naming_and_documentation_findings(self):
+        path = self.write_source("Runtime", "Consumer.cs", """
+            namespace Fixture
+            {
+                public class Consumer
+                {
+                    private int value;
+                    public void Call() { }
+                }
+            }
+        """)
+        report = self.audit(path, expected=1)
+        self.assertEqual({"F", "H", "O"}, set(report["findings"]))
+        self.assertEqual(report["findings"], self.audit(path, warn_style=True)["findings"])
 
     def test_comments_literals_and_valid_tuple_method_are_silent(self):
         path = self.write_source("Runtime", "SyntaxControl.cs", """

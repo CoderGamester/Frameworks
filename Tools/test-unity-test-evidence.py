@@ -226,6 +226,108 @@ class UnityTestEvidenceTests(unittest.TestCase):
 
         self.assertEqual(existing, {path: path.read_bytes() for path in self.results.iterdir()})
 
+    def fake_editor(self):
+        tools = self.project / "Tools"
+        tools.mkdir()
+        for filename in ("test-all.sh", "test-result-evidence.py"):
+            shutil.copyfile(TOOLS / filename, tools / filename)
+        processes = self.project / "fixture-bin"
+        processes.mkdir()
+        lock = self.project / "Temp/UnityLockfile"
+        lock.parent.mkdir()
+        self.write_report(EDITOR).replace(processes / "nunit-template.xml")
+        assembly = self.project / "Library/ScriptAssemblies/Example.dll"
+        assembly.parent.mkdir(parents=True)
+        assembly.touch()
+        scripts = {
+            "lsof": '#!/bin/sh\ncat "$2"\n',
+            "ps": '#!/bin/sh\ncase " $* " in\n'
+                  '  *" -p $(cat Temp/UnityLockfile) "*) echo "$UNITY_BIN -projectPath $PWD" ;;\n'
+                  '  *) exit 1 ;;\nesac\n',
+            "sleep": '#!/bin/sh\nexec /bin/sleep 0.1\n',
+            "Unity": f"#!{sys.executable}\n" + '''\
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import sys
+import time
+import xml.etree.ElementTree as ET
+
+args = sys.argv[1:]
+pid = os.getpid()
+fixture = Path(__file__).parent
+with (fixture / "launches.jsonl").open("a", encoding="utf-8") as launches:
+    launches.write(json.dumps({"pid": pid, "args": args}) + "\\n")
+lock = Path("Temp/UnityLockfile")
+lock.write_text(str(pid), encoding="utf-8")
+try:
+    time.sleep(1.2)
+    if "-testResults" in args:
+        report = ET.parse(fixture / "nunit-template.xml")
+        timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")
+        for field in ("start-time", "end-time"):
+            report.getroot().set(field, timestamp)
+        report.find('.//property[@name="_PID"]').set("value", str(pid))
+        result = Path(args[args.index("-testResults") + 1])
+        result.parent.mkdir(parents=True, exist_ok=True)
+        pending = result.with_suffix(".tmp")
+        report.write(pending, encoding="utf-8", xml_declaration=True)
+        pending.replace(result)
+        Path(args[args.index("-logFile") + 1]).write_text("Fixture PlayMode\\n", encoding="utf-8")
+    time.sleep(0.8)
+finally:
+    lock.unlink(missing_ok=True)
+''',
+        }
+        for name, body in scripts.items():
+            script = processes / name
+            script.write_text(body, encoding="utf-8")
+            script.chmod(0o755)
+        env = {**os.environ, "UNITY_BIN": str(processes / "Unity"), "FRAMEWORKS_TEST_RUN_ID": "evidence",
+               "PATH": f"{processes}{os.pathsep}{os.environ['PATH']}"}
+        return env, ["bash", str(tools / "test-all.sh"), "editor"], lock, processes / "launches.jsonl"
+
+    def test_editor_runs_playmode_and_seals_only_once_for_the_run_id(self):
+        env, command, lock, launches = self.fake_editor()
+        result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=7)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        launch = json.loads(launches.read_text(encoding="utf-8"))
+        args = launch["args"]
+        self.assertNotIn("-batchmode", [arg.lower() for arg in args])
+        self.assertIn("-runTests", args)
+        self.assertEqual("PlayMode", args[args.index("-testPlatform") + 1])
+        for flag in ("-testResults", "-logFile"):
+            output = Path(args[args.index(flag) + 1])
+            self.assertTrue(output.is_absolute(), output)
+            self.assertTrue(output.is_file(), output)
+        receipt = json.loads((self.results / f"{EDITOR}.receipt.json").read_text(encoding="utf-8"))
+        self.assertEqual(launch["pid"], receipt["pid"])
+
+        deadline = time.monotonic() + 3
+        while lock.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertFalse(lock.exists(), "Wait for the fixture Editor to release the project lock")
+        sealed = {path: path.read_bytes() for path in self.results.iterdir()}
+        replay = subprocess.run(command, env=env, text=True, capture_output=True, timeout=7)
+        self.assertNotEqual(0, replay.returncode, replay.stdout + replay.stderr)
+        self.assertEqual(sealed, {path: path.read_bytes() for path in self.results.iterdir()})
+        self.assertEqual(launch, json.loads(launches.read_text(encoding="utf-8")))
+
+    def test_editor_refuses_to_launch_when_an_editor_owns_the_project(self):
+        env, command, lock, launches = self.fake_editor()
+        with subprocess.Popen([env["UNITY_BIN"], "-projectPath", str(self.project)], cwd=self.project, env=env) as owner:
+            deadline = time.monotonic() + 2
+            while not lock.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(str(owner.pid), lock.read_text(encoding="utf-8"))
+            result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=7)
+            self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
+            self.assertIsNone(owner.poll(), "The running Editor must keep running")
+            self.assertEqual(str(owner.pid), lock.read_text(encoding="utf-8"))
+        self.assertEqual(owner.pid, json.loads(launches.read_text(encoding="utf-8"))["pid"])
+        self.assertEqual([], list(self.results.iterdir()))
+
 
 if __name__ == "__main__":
     unittest.main()

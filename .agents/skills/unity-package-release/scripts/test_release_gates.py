@@ -14,7 +14,10 @@ REF_B = "b" * 40
 
 
 def workflow_with(ref):
-    return f"jobs:\n  preflight:\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          ref: {ref}\n"
+    return (
+        "jobs:\n  preflight:\n    steps:\n"
+        f"      - uses: &checks CoderGamester/Frameworks/.github/actions/package-check@{ref}\n"
+    )
 
 
 class FanOutGate(unittest.TestCase):

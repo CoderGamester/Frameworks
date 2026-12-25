@@ -31,7 +31,7 @@ CONTROL = {"if", "else", "for", "foreach", "while", "do", "switch", "case", "def
            "break", "continue", "goto", "checked", "unchecked", "await", "when", "nameof",
            "typeof", "sizeof", "get", "set", "add", "remove", "value", "this", "base"}
 
-RULE_TITLES = {
+STYLE_PREFERENCES = {
     "B": "private field carries a doc comment",
     "D": "private member carries a doc comment",
     "E": "operator missing doc",
@@ -42,10 +42,14 @@ RULE_TITLES = {
     "J": "<remarks> without <summary>",
     "O": "private field is not _camelCase",
     "P": "private const is not PascalCase",
+    "T": "private method is not PascalCase",
+}
+
+RULE_TITLES = {
+    **STYLE_PREFERENCES,
     "Q": "malformed XML documentation",
     "R": "goto is forbidden",
     "S": "use a block-scoped namespace and avoid global usings",
-    "T": "private method is not PascalCase",
 }
 
 # AGENTS.md gives private fields `_camelCase` and says explicitly that static fields are included,
@@ -569,6 +573,7 @@ def main():
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--path", type=Path, action="append", help="C# path relative to --root, repeatable")
     scope.add_argument("--base", help="Report new violations compared with this Git commit")
+    parser.add_argument("--warn-style", action="store_true", help="warn on naming and documentation preferences")
     parser.add_argument("--advisory", action="store_true", help="print the member-ordering report")
     parser.add_argument("--json", metavar="PATH", help="write all findings as JSON")
     parser.add_argument("--list", nargs="*", metavar="RULE", help="print every finding for these rule ids")
@@ -620,11 +625,11 @@ def main():
     # §2.2: a verifier must name what it inspected, not just return a verdict.
     print(f"style-audit — ruleset: {RULESET_VERSION}")
     print(f"scanned: {len(files)} .cs files under {'/, '.join(SCAN_ROOTS)}/  ->  {len(decls)} declarations")
-    print("gated areas: Runtime, Editor")
+    print("checked areas: Runtime, Editor")
     print()
 
     total = sum(len(v) for v in out.values())
-    print(f"{'rule':5} {'gated':>6} {'exempt':>7}  description")
+    print(f"{'rule':5} {'found':>6} {'exempt':>7}  description")
     print("-" * 78)
     for rule in sorted(RULE_TITLES):
         g = len(out.get(rule, []))
@@ -680,10 +685,16 @@ def main():
     if parse_errors:
         print(f"FAIL: unable to parse {len(parse_errors)} input file(s)")
         return 1
+    if args.warn_style:
+        for rule in STYLE_PREFERENCES:
+            findings = out.get(rule, [])
+            if findings:
+                print(f"::warning::{RULE_TITLES[rule]} ({len(findings)})")
+                total -= len(findings)
     if total:
         print(f"FAIL: {total} violation(s) of {RULESET_VERSION}")
         return 1
-    print(f"PASS: 0 violations across {len(files)} files ({RULESET_VERSION})")
+    print(f"PASS: 0 blocking violations across {len(files)} files ({RULESET_VERSION})")
     return 0
 
 

@@ -1,23 +1,20 @@
 #!/usr/bin/env python3
 """Release driver for the GameLovers UPM packages.
 
-Single-package and stateless by design: every phase is derived from git/GitHub
-state, never from a state file, so a run that halts for a human PR merge resumes
-correctly hours later in a different session. Parallelism is one agent per
-package -- see SKILL.md for the orchestration and the two barriers.
+Derive each phase from Git and GitHub. Release PRs require a maintainer merge.
 
     release.py status <pkg> [--json]        derive the facts and resolve the phase
-    release.py prepare <pkg> <version> <date> [--body-file FILE]
+    release.py prepare <pkg> <version> [YYYY-MM-DD] [--body-file FILE]
     release.py notes-status <pkg>           compare open PR body with pending notes
     release.py sync-pr-body <pkg>           update and verify an existing PR body
     release.py preflight <pkg>              gates G0-G16, no mutation
     release.py pack <pkg> [--tier N]        produce and verify the tarball
     release.py verify-tarball <tgz> <id> <version> [--tier N] [--head-sha SHA]
-    release.py open-pr <pkg>                push develop, open the PR, halt
+    release.py open-pr <pkg>                open the release PR
     release.py tag <pkg>                    tag the merge commit (post-merge only)
     release.py publish <pkg>                draft -> verify digest -> publish
-    release.py complete <pkg> [--tier N]    finish the post-merge release phases
-    release.py bump-host <pkg>...           ONE serialized host commit (orchestrator)
+    release.py complete <pkg> [--wait-for-merge APPROVED_SHA] [--tier N]
+    release.py bump-host <pkg>...           propose the verified pins in one host PR
     release.py audit [<pkg>...] [--limit N] read-only attestation/identity audit
 
 `<pkg>` is a folder name under Packages/, with or without the `com.gamelovers.`
@@ -32,7 +29,6 @@ forgotten token silently misattributes a release.
 from __future__ import annotations
 
 import argparse
-import datetime as dt
 import hashlib
 import json
 import os
@@ -42,6 +38,8 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
+import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import changelog  # noqa: E402
@@ -51,6 +49,7 @@ import changelog  # noqa: E402
 # --------------------------------------------------------------------------- #
 
 GH_ACCOUNT = "CoderGamester"
+HOST_REPO = "CoderGamester/Frameworks"
 GIT_NAME = "CoderGamester"
 GIT_EMAIL = "game.gamester@gmail.com"
 
@@ -139,6 +138,8 @@ _TOKEN: str | None = None
 def gh_env() -> dict:
     """Environment carrying the CoderGamester token for every gh call."""
     global _TOKEN
+    if os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("GH_TOKEN"):
+        return dict(os.environ)
     if _TOKEN is None:
         proc = subprocess.run(
             ["gh", "auth", "token", "--user", GH_ACCOUNT],
@@ -206,18 +207,6 @@ def notes_match(actual: str, expected: str) -> bool:
         return value.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
 
     return canonical(actual) == canonical(expected)
-
-
-def validate_release_pr_metadata(version: str, expected_body: str, title: str, body: str) -> None:
-    """Require the package's established release-PR title and exact changelog body."""
-    expected_title = f"Release {version}"
-    if title != expected_title:
-        raise Fail(f"G17: release PR title is {title!r}; expected {expected_title!r}")
-    if not notes_match(body, expected_body):
-        raise Fail(
-            f"G17: release PR body must exactly match the [{version}] CHANGELOG body "
-            "with no headings, checklist, or footer added"
-        )
 
 
 def replace_manifest_version_bytes(raw: bytes, version: str) -> bytes:
@@ -319,6 +308,8 @@ class Package:
     def __init__(self, name: str):
         root = host_root()
         folder = name if name.startswith("com.gamelovers.") else f"com.gamelovers.{name}"
+        if folder.removeprefix("com.gamelovers.") not in ALL_PACKAGES:
+            raise Fail(f"Unknown package: {name}")
         path = root / "Packages" / folder
         if not (path / "package.json").is_file():
             raise Fail(f"no package.json at {path} -- '{name}' is not a package folder")
@@ -380,7 +371,7 @@ class Package:
 
 
 def fetch(pkg: Package) -> None:
-    git(pkg.path, "fetch", "origin", "--prune", "--prune-tags", "--tags", "--quiet")
+    git(pkg.path, "fetch", "origin", "--tags", "--quiet")
 
 
 def remote_version(pkg: Package, ref: str) -> str | None:
@@ -394,7 +385,12 @@ def remote_version(pkg: Package, ref: str) -> str | None:
 
 
 def facts(pkg: Package) -> dict:
+    check_origin(pkg.path, pkg.repo)
     fetch(pkg)
+    if os.environ.get("RELEASE_APPROVED_HEAD"):
+        expected = os.environ["RELEASE_APPROVED_HEAD"]
+        if git(pkg.path, "rev-parse", f"origin/{RELEASE_BRANCH}^2") != expected:
+            raise Fail("Release source has changed since approval")
     tags = pkg.remote_tags()
     master_version = remote_version(pkg, f"origin/{RELEASE_BRANCH}")
 
@@ -406,7 +402,7 @@ def facts(pkg: Package) -> dict:
             [
                 "pr", "list", "--repo", pkg.repo, "--state", "all",
                 "--head", WORK_BRANCH, "--base", RELEASE_BRANCH, "--limit", "30",
-                "--json", "number,state,mergedAt,mergeCommit,headRefOid,url,title,body",
+                "--json", "number,state,mergedAt,mergeCommit,headRefOid,isCrossRepository,url,title,body",
             ]
         )
         or "[]"
@@ -414,7 +410,7 @@ def facts(pkg: Package) -> dict:
 
     rel_raw = gh(
         ["release", "view", pkg.version, "--repo", pkg.repo,
-         "--json", "isDraft,tagName,name,body,assets"],
+         "--json", "isDraft,tagName,name,body,assets,publishedAt"],
         check=False,
     )
     release = json.loads(rel_raw) if rel_raw.startswith("{") else None
@@ -427,8 +423,7 @@ def facts(pkg: Package) -> dict:
         if master_version == pkg.version and len(master_parents) == 3
         else None
     )
-    pointer_line = run(["git", "-C", str(pkg.host), "ls-tree", "HEAD", "--", f"Packages/{pkg.folder}"])
-    pointer = pointer_line.split()[2] if pointer_line else None
+    pointer = host_pointer(pkg.host, pkg.folder)
 
     open_pr = next((p for p in prs if p["state"] == "OPEN"), None)
     merged_prs = [p for p in prs if p.get("mergedAt")]
@@ -458,7 +453,7 @@ def facts(pkg: Package) -> dict:
         "develop_tip": develop_tip,
         "release_source": release_source,
         "pointer": pointer,
-        "pointer_current": pointer == (release_source or develop_tip),
+        "pointer_current": bool(release_source and pointer == release_source),
         "tarball_present": pkg.tarball.is_file(),
     }
 
@@ -497,11 +492,6 @@ def resolve_phase(pkg: Package, f: dict) -> tuple[str, str]:
     if f["master_version"] == pkg.version:
         return "P3_TAG", f"{RELEASE_BRANCH} already carries {pkg.version}; tag the merge commit"
     if f["open_pr"]:
-        if not f["pr_notes_current"]:
-            return (
-                "P2_SYNC_NOTES",
-                f"PR #{f['open_pr']['number']} body differs from the [{pkg.version}] changelog entry",
-            )
         return "P2_AWAIT_MERGE", f"PR #{f['open_pr']['number']} open: {f['open_pr']['url']}"
     if f["closed_unmerged"]:
         nums = ", ".join(f"#{p['number']}" for p in f["closed_unmerged"])
@@ -637,13 +627,10 @@ def preflight(pkg: Package, f: dict, run_tests: bool = False) -> None:
         )
     ok(f"G7  version {v} is bare SemVer")
 
-    # G8/G9/G10: the pending entry must be unique, newest, canonical, free of an
-    # Unreleased split, and dated for the day it is actually being released.
     try:
         section = changelog.validate_pending(
             pkg.changelog,
             v,
-            expected_date=dt.date.today().isoformat(),
             baseline_bytes=git_bytes(
                 pkg.path, "show", f"origin/{RELEASE_BRANCH}:CHANGELOG.md"
             ),
@@ -652,7 +639,7 @@ def preflight(pkg: Package, f: dict, run_tests: bool = False) -> None:
         raise Fail(f"G8-G10: {exc}") from exc
     ok(f"G8  package.json {v} == CHANGELOG heading at line {section['line']}")
     ok("G9  pending CHANGELOG is canonical; published history is byte-identical")
-    ok(f"G10 CHANGELOG date {section['date']} is today's release date")
+    ok(f"G10 CHANGELOG date {section['date']} is valid in UTC")
 
     master_v = f["master_version"]
     if master_v and changelog.semver(master_v) and changelog.semver(v) <= changelog.semver(master_v):
@@ -1309,19 +1296,12 @@ def _assert_asset(pkg: Package, rel: dict, digest: str) -> None:
 
 
 def open_pr(pkg: Package, f: dict) -> str:
-    """G4 already guarantees develop is pushed, so this only opens the PR.
-
-    House style, verified against Unity-Services #34, Statechart-HFSM #19 and
-    Unity-GameData #18: title is `Release X.Y.Z` and the body is the CHANGELOG
-    section VERBATIM with nothing else -- no added headings, no checklist, no
-    footer. Do not embellish it; the body is reused as the release notes.
-    """
+    """Generate the release PR title and body from the pending changelog entry."""
     assert_identity()
     try:
         section = changelog.validate_pending(
             pkg.changelog,
             pkg.version,
-            expected_date=dt.date.today().isoformat(),
             baseline_bytes=git_bytes(
                 pkg.path, "show", f"origin/{RELEASE_BRANCH}:CHANGELOG.md"
             ),
@@ -1384,7 +1364,6 @@ def sync_pr_body(pkg: Package, f: dict) -> str:
         section = changelog.validate_pending(
             pkg.changelog,
             pkg.version,
-            expected_date=dt.date.today().isoformat(),
             baseline_bytes=git_bytes(
                 pkg.path, "show", f"origin/{RELEASE_BRANCH}:CHANGELOG.md"
             ),
@@ -1423,43 +1402,97 @@ def sync_pr_body(pkg: Package, f: dict) -> str:
     return reread.get("url") or pr["url"]
 
 
+def check_origin(root, repo):
+    if not repo.startswith(GH_ACCOUNT + "/"):
+        raise Fail(f"Unexpected repository owner: {repo}")
+    for flags in ([], ["--push"]):
+        url = git(root, "remote", "get-url", *flags, "--all", "origin")
+        if not re.fullmatch(r"(?:https://(?:CoderGamester@)?github\.com/|git@github\.com:)"
+                            + re.escape(repo) + r"(?:\.git)?", url, re.I):
+            raise Fail(f"Expected a single origin for {repo}")
+
+
+def fetch_develop(root):
+    ref = f"refs/remotes/origin/{WORK_BRANCH}"
+    git(root, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules",
+        "origin", f"refs/heads/{WORK_BRANCH}:{ref}")
+    return git(root, "rev-parse", ref)
+
+
+def host_pointer(root, folder):
+    check_origin(root, HOST_REPO)
+    entry = git(root, "ls-tree", fetch_develop(root), "--", f"Packages/{folder}").split()
+    if entry[:2] != ["160000", "commit"]:
+        raise Fail(f"Missing host gitlink for {folder}")
+    return entry[2]
+
+
+def propose_change(root, repo, base, branch, title, changes):
+    """Build one bounded commit without checking out a branch or touching the shared index."""
+    check_origin(root, repo)
+    if not branch.startswith("release/") or not changes or fetch_develop(root) != base:
+        raise Fail("Invalid topic or stale proposal base")
+    ref = f"refs/heads/{branch}"
+    git(root, "check-ref-format", ref)
+    with tempfile.TemporaryDirectory() as scratch:
+        env = dict(os.environ, GIT_INDEX_FILE=str(pathlib.Path(scratch) / "index"),
+                   GIT_AUTHOR_NAME=GIT_NAME, GIT_COMMITTER_NAME=GIT_NAME,
+                   GIT_AUTHOR_EMAIL=GIT_EMAIL, GIT_COMMITTER_EMAIL=GIT_EMAIL)
+
+        def private_git(*args):
+            return run(["git", *args], cwd=root, env=env)
+
+        private_git("read-tree", base)
+        for path, (mode, sha) in changes.items():
+            private_git("update-index", "--add", "--cacheinfo", f"{mode},{sha},{path}")
+        tree = private_git("write-tree")
+        assert_exact_paths(git(root, "diff", "--name-only", base, tree).splitlines(),
+                           list(changes), "proposal")
+
+        def lookup():
+            return json.loads(gh(["pr", "list", "--repo", repo, "--head", branch,
+                                  "--state", "all", "--json",
+                                  "state,headRefOid,baseRefName,headRepositoryOwner,isCrossRepository,url"]))
+
+        prs = lookup()
+        remote = git(root, "ls-remote", "--heads", "origin", ref)
+        if remote:
+            head = remote.split()[0]
+            git(root, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "origin", ref)
+            if git(root, "show", "-s", "--format=%P %T", head) != f"{base} {tree}":
+                raise Fail(f"{branch} has different contents or base; review the existing proposal")
+        elif prs:
+            raise Fail(f"Existing PR for {branch} has no matching branch")
+        else:
+            head = private_git("commit-tree", tree, "-p", base, "-m", title)
+            assert_identity()
+            git(root, "push", "--no-recurse-submodules", "origin", f"{head}:{ref}")
+
+    if fetch_develop(root) != base or git(root, "ls-remote", "--heads", "origin", ref).split() != [head, ref]:
+        raise Fail("Proposal head or base moved; revalidate before continuing")
+    if not prs:
+        assert_identity()
+        gh(["pr", "create", "--repo", repo, "--head", branch, "--base", WORK_BRANCH,
+            "--title", title, "--body", f"{title}\n\nValidated base: {base}"])
+        prs = lookup()
+    if len(prs) != 1:
+        raise Fail(f"Expected exactly one PR for {branch}")
+    pr = prs[0]
+    if (pr["state"] != "OPEN" or pr["headRefOid"] != head or pr["baseRefName"] != WORK_BRANCH
+            or pr["isCrossRepository"] or pr["headRepositoryOwner"]["login"] != GH_ACCOUNT):
+        raise Fail(f"PR is closed or no longer matches the proposal: {pr['url']}")
+    return pr["url"]
+
+
 def bump_host(names: list[str]) -> None:
-    """ONE serialized commit for all packages -- Barrier 2 of the parallel model.
-
-    Six agents committing to the same host repo would collide on .git/index.lock
-    and lose writes to the shared .architecture-log.md, so agents never touch the
-    host repo; this runs once, alone.
-    """
     root = host_root()
-    bumped: list[tuple[Package, dict]] = []
-
+    bumped = []
     with Lock("__host__"):
-        run(["git", "-C", str(root), "fetch", "origin", "--quiet"])
-        branch = run(["git", "-C", str(root), "rev-parse", "--abbrev-ref", "HEAD"])
-        if branch != WORK_BRANCH:
-            raise Fail(f"host bump requires branch {WORK_BRANCH!r}; on {branch!r}")
-        divergence = run([
-            "git", "-C", str(root), "rev-list", "--left-right", "--count",
-            f"origin/{WORK_BRANCH}...HEAD",
-        ]).split()
-        if divergence != ["0", "0"]:
-            raise Fail(
-                f"host {WORK_BRANCH} is not synchronized with origin/{WORK_BRANCH}: "
-                f"remote-only/local-only={divergence}"
-            )
-        staged = run(["git", "-C", str(root), "diff", "--cached", "--name-only"]).splitlines()
-        if staged:
-            raise Fail(f"host index must be empty before bump-host; staged paths: {staged}")
-        arch_log = root / ".architecture-log.md"
-        if not arch_log.is_file():
-            raise Fail(".architecture-log.md is required for an attributable host bump")
-        arch_dirty = run([
-            "git", "-C", str(root), "status", "--porcelain", "--", ".architecture-log.md"
-        ])
-        if arch_dirty:
-            raise Fail(f".architecture-log.md has pre-existing changes:\n{arch_dirty}")
-
-        for name in names:
+        check_origin(root, HOST_REPO)
+        base = fetch_develop(root)
+        if git(root, "status", "--porcelain", "--", ".architecture-log.md"):
+            raise Fail(".architecture-log.md has pre-existing changes")
+        for name in sorted(set(names)):
             pkg = Package(name)
             f = facts(pkg)
             good, why = release_is_good(pkg, f)
@@ -1469,69 +1502,30 @@ def bump_host(names: list[str]) -> None:
             if f["pointer_current"]:
                 note(f"{pkg.folder} pointer already current")
                 continue
-            if f["dirty"]:
-                raise Fail(f"{pkg.folder} is dirty; refusing to record its host pointer")
-            if not f["release_source"]:
-                raise Fail(
-                    f"{pkg.folder} has no attributable develop-side source commit for "
-                    f"release {pkg.version}; expected a two-parent {RELEASE_BRANCH} merge"
-                )
+            if f["dirty"] or not f["release_source"]:
+                raise Fail(f"{pkg.folder} is dirty or lacks an attributable release source")
+            merge = find_merge_commit(pkg, f)
+            tag = f"refs/tags/{pkg.version}"
+            if (not f["tag_sha"] or git(pkg.path, "rev-parse", tag) != f["tag_sha"]
+                    or git(pkg.path, "rev-parse", f"{tag}^{{commit}}") != merge):
+                raise Fail(f"{pkg.folder} tag does not match the release merge")
             bumped.append((pkg, f))
 
         if not bumped:
             print("nothing to bump")
             return
 
-        paths = [f"Packages/{p.folder}" for p, _ in bumped]
-        for path, (_, facts_for_package) in zip(paths, bumped):
-            run([
-                "git", "-C", str(root), "update-index", "--add", "--cacheinfo",
-                f"160000,{facts_for_package['release_source']},{path}",
-            ])
-
-        _append_arch_log(root, bumped)
-        run(["git", "-C", str(root), "add", "--", ".architecture-log.md"])
-        expected_paths = [*paths, ".architecture-log.md"]
-        assert_exact_paths(
-            run(["git", "-C", str(root), "diff", "--cached", "--name-only"]).splitlines(),
-            expected_paths,
-            "host bump staged content",
-        )
-
-        if len(bumped) == 1:
-            pkg = bumped[0][0]
-            short = pkg.folder.removeprefix("com.gamelovers.")
-            message = f"chore: bump {short} pointer ({pkg.version})"
-        else:
-            parts = ", ".join(
-                f"{p.folder.removeprefix('com.gamelovers.')} {p.version}" for p, _ in bumped
-            )
-            message = f"chore: bump submodule pointers ({parts})"
-
-        env = dict(os.environ)
-        env["GIT_COMMITTER_NAME"] = env["GIT_AUTHOR_NAME"] = GIT_NAME
-        env["GIT_COMMITTER_EMAIL"] = env["GIT_AUTHOR_EMAIL"] = GIT_EMAIL
-        run(["git", "-C", str(root), "commit", "-m", message], env=env)
-        ok(f"host commit: {message}")
-        assert_exact_paths(
-            run([
-                "git", "-C", str(root), "diff-tree", "--no-commit-id", "--name-only",
-                "-r", "HEAD",
-            ]).splitlines(),
-            expected_paths,
-            "host bump commit content",
-        )
-
-        run(["git", "-C", str(root), "push", "origin", WORK_BRANCH])
-        run(["git", "-C", str(root), "fetch", "origin", "--quiet"])
-        local = run(["git", "-C", str(root), "rev-parse", "HEAD"])
-        remote = run(["git", "-C", str(root), "rev-parse", f"origin/{WORK_BRANCH}"])
-        if local != remote:
-            raise Fail(
-                f"host push could not be verified: HEAD={local[:9]} "
-                f"origin/{WORK_BRANCH}={remote[:9]}"
-            )
-        ok(f"pushed host {WORK_BRANCH}")
+        changes = {f"Packages/{p.folder}": ("160000", f["release_source"]) for p, f in bumped}
+        with tempfile.TemporaryDirectory() as scratch:
+            log = pathlib.Path(scratch) / ".architecture-log.md"
+            log.write_bytes(git_bytes(root, "show", f"{base}:{log.name}"))
+            _append_arch_log(log.parent, bumped)
+            changes[log.name] = ("100644", git(root, "hash-object", "-w", str(log)))
+        parts = [f"{p.folder.removeprefix('com.gamelovers.')} {p.version}" for p, _ in bumped]
+        title = "chore: pin " + ", ".join(parts)
+        branch = "release/pin-" + "-".join(parts).replace(" ", "-")
+        url = propose_change(root, HOST_REPO, base, branch, title, changes)
+        print(f"Host pin pending merge: {url}")
 
 
 def _append_arch_log(root: pathlib.Path, bumped: list[tuple[Package, dict]]) -> None:
@@ -1540,7 +1534,7 @@ def _append_arch_log(root: pathlib.Path, bumped: list[tuple[Package, dict]]) -> 
         warn(".architecture-log.md not found; skipping log entry")
         return
 
-    today = dt.date.today().isoformat()
+    today = max(f["release"]["publishedAt"][:10] for _, f in bumped)
     titles = ", ".join(
         f"{p.folder.removeprefix('com.gamelovers.')} {p.version}" for p, _ in bumped
     )
@@ -1663,10 +1657,6 @@ def cmd_prepare(args) -> int:
     version = args.version
     if not SEMVER_RE.match(version):
         raise Fail(f"version {version!r} is not bare X.Y.Z")
-    try:
-        release_date = dt.date.fromisoformat(args.date).isoformat()
-    except ValueError as exc:
-        raise Fail(f"date {args.date!r} is not YYYY-MM-DD") from exc
 
     with Lock(pkg.folder):
         fetch(pkg)
@@ -1700,6 +1690,10 @@ def cmd_prepare(args) -> int:
         has_unreleased = bool(
             changelog.RAW_UNRELEASED.search(original_changelog.decode("utf-8-sig"))
         )
+
+        release_date = args.date
+        if release_date is None:
+            release_date = current_sections[0]["date"] if current_sections else changelog.utc_today().isoformat()
 
         if args.body_file:
             try:
@@ -1882,9 +1876,11 @@ def cmd_preflight_pr(args) -> int:
     ok(f"G8  package.json {version} == CHANGELOG heading at line {section['line']}")
     ok("G9  CHANGELOG section is the newest and the highest")
 
-    if dt.date.fromisoformat(section["date"]) > dt.date.today():
-        raise Fail(f"G10: CHANGELOG date {section['date']} for {version} is in the future.")
-    ok(f"G10 CHANGELOG date {section['date']} is sane")
+    try:
+        changelog.validate_release_date(section["date"])
+    except changelog.ChangelogError as exc:
+        raise Fail(f"G10: {exc}") from exc
+    ok(f"G10 CHANGELOG date {section['date']} is valid in UTC")
 
     # G28 -- the same check the tarball gets, but against the checkout, so CI fails
     # the PR instead of the packer failing later. In CI this is only meaningful when
@@ -1937,14 +1933,7 @@ def cmd_preflight_pr(args) -> int:
     ok("G15 diff touches package.json and CHANGELOG.md")
 
     if pr is None:
-        raise Fail("G17: a version-changing pull request requires --event with GitHub PR metadata")
-    title = pr.get("title")
-    body = pr.get("body")
-    if not isinstance(title, str) or (body is not None and not isinstance(body, str)):
-        raise Fail("G17: invalid pull-request title or body")
-    validate_release_pr_metadata(version, section["body"], title, body or "")
-    ok("G17 PR title and body exactly match the release standard")
-
+        raise Fail("G17: a version-changing pull request requires --event to verify the PR revisions")
     print(f"\npreflight-pr PASSED for {pkg_id} {version}")
     return 0
 
@@ -2073,10 +2062,8 @@ def cmd_open_pr(args) -> int:
             raise Fail(f"no verified tarball at {pkg.tarball}. Run `pack {pkg.folder}` first.")
         url = open_pr(pkg, f)
         print(f"\nPR opened: {url}")
-        print(
-            "\nHALT. Merge this PR yourself with a MERGE COMMIT (not squash, not rebase),\n"
-            f"then re-run:  release.py status {args.package}"
-        )
+        print("Maintainer merge commit required. For authorized completion:")
+        print(f"release.py complete {pkg.folder} --wait-for-merge {f['develop_tip']}")
     return 0
 
 
@@ -2126,6 +2113,35 @@ def completion_action(phase: str, tarball_present: bool) -> str:
     }.get(phase, "halt")
 
 
+def wait_for_merge(pkg, expected):
+    """Wait for the approved release head, never merge it or follow a replacement."""
+    if not re.fullmatch("[0-9a-f]{40}", expected):
+        raise Fail("Expected a full approved develop commit SHA")
+    deadline = time.monotonic() + 3600
+    number = None
+    while True:
+        f = facts(pkg)
+        phase, why = resolve_phase(pkg, f)
+        if f["release_source"] == expected:
+            merge = find_merge_commit(pkg, f)
+            if any(not pr["isCrossRepository"] and pr["headRefOid"] == expected
+                   and (number is None or pr["number"] == number)
+                   and (pr.get("mergeCommit") or {}).get("oid") == merge for pr in f["merged_prs"]):
+                return
+            raise Fail("No matching merged release PR")
+        pr = f["open_pr"]
+        if (phase != "P2_AWAIT_MERGE" or not pr or pr["isCrossRepository"]
+                or pr["headRefOid"] != expected or f["develop_tip"] != expected
+                or (number and number != pr["number"])):
+            raise Fail(f"Release PR no longer matches approved head: {why}")
+        if time.monotonic() >= deadline:
+            raise Fail(f"Still waiting for {pr['url']}; resume with the same approved SHA")
+        if not number:
+            number = pr["number"]
+            note(f"Waiting for maintainer merge: {pr['url']}")
+        time.sleep(60)
+
+
 def cmd_complete(args) -> int:
     """Resume the safe post-merge sequence until the release is complete."""
     pkg = Package(args.package)
@@ -2133,8 +2149,14 @@ def cmd_complete(args) -> int:
     if args.allow_removals:
         env["RELEASE_ALLOW_REMOVALS"] = "1"
 
+    expected = getattr(args, "wait_for_merge", None)
+    if expected:
+        wait_for_merge(pkg, expected)
+        env["RELEASE_APPROVED_HEAD"] = expected
     while True:
         f = facts(pkg)
+        if expected and f["release_source"] != expected:
+            raise Fail("Release source changed during completion")
         phase, why = resolve_phase(pkg, f)
         action = completion_action(phase, f["tarball_present"])
         note(f"{phase}: {why}")
@@ -2162,6 +2184,9 @@ def cmd_complete(args) -> int:
             run_driver(["publish", pkg.folder], env=env)
         elif action == "bump-host":
             run_driver(["bump-host", pkg.folder], env=env)
+            if resolve_phase(pkg, facts(pkg))[0] != "P7_DONE":
+                note("Host pin pending. Resume complete after the host PR lands.")
+                return 2
 
 
 def release_asset(workdir: pathlib.Path, download) -> pathlib.Path | None:
@@ -2176,7 +2201,10 @@ def release_asset(workdir: pathlib.Path, download) -> pathlib.Path | None:
     return found[0] if found else None
 
 
-TOOLING_REF_LINE = re.compile(r"^\s*ref:\s*([0-9a-f]{40})\s*$", re.MULTILINE)
+TOOLING_REF_LINE = re.compile(
+    r"^\s*- uses: &checks CoderGamester/Frameworks/\.github/actions/package-check@([0-9a-f]{40})\s*$",
+    re.MULTILINE,
+)
 
 
 def proven_tooling_refs(runs: dict, workflow_at, jobs_at) -> set[str]:
@@ -2213,7 +2241,7 @@ def assert_fan_out_proven(targets: list[str], tooling_ref: str, proven: set[str]
         raise Fail(
             f"G18: installing release-preflight into {len(targets)} packages requires one green "
             f"`release-preflight` run pinned to tooling ref {tooling_ref[:12]} in a package "
-            "repository. Install into one package, let a real develop->master PR exercise it, then "
+            "repository. Install into one package, verify its workflow PR, then "
             "fan out. A single-package install is always allowed and is the deliberate override."
         )
 
@@ -2226,6 +2254,8 @@ def cmd_install_preflight(args) -> int:
     """
     template = pathlib.Path(__file__).resolve().parent.parent / "workflows/release-preflight.yml"
     tooling_paths = [
+        ".github/actions/package-check",
+        "Tools",
         ".agents/skills/unity-package-release/scripts/release.py",
         ".agents/skills/unity-package-release/scripts/changelog.py",
         ".agents/skills/unity-package-release/workflows/release-preflight.yml",
@@ -2269,50 +2299,40 @@ def cmd_install_preflight(args) -> int:
         pkg = Package(name)
         dest = pkg.path / ".github/workflows/release-preflight.yml"
 
-        # Compare against HEAD, not the disk. A run that wrote the file but failed
-        # before committing would otherwise look "already up to date" and be skipped
-        # forever, leaving the change uncommitted. (Observed: the add without -f
-        # failed after the write.)
-        committed = git(
-            pkg.path, "show", f"HEAD:.github/workflows/release-preflight.yml", check=False
-        )
-        if committed and committed.rstrip("\n") == body.rstrip("\n") and dest.is_file():
+        path = ".github/workflows/release-preflight.yml"
+        check_origin(pkg.path, pkg.repo)
+        base = fetch_develop(pkg.path)
+        revision = "HEAD" if args.no_push else base
+        if git(pkg.path, "ls-tree", "--name-only", revision, "--", ".github/workflows/package-guardrails.yml"):
+            raise Fail(f"{pkg.folder}: merge the combined workflow PR first to avoid duplicate Package guardrails jobs")
+        committed = git(pkg.path, "show", f"{revision}:{path}", check=False)
+        dirty = git(pkg.path, "status", "--porcelain")
+        if committed.rstrip("\n") == body.rstrip("\n") and not (args.no_push and dirty):
             note(f"{pkg.folder}: already up to date")
             continue
-
-        # Ignore the workflow's own path when judging cleanliness: a previous partial
-        # run may have left exactly that file modified, and refusing would deadlock.
-        dirty = [
-            line for line in git(pkg.path, "status", "--porcelain").splitlines()
-            if ".github/workflows/release-preflight.yml" not in line
-        ]
         if dirty:
-            warn(f"{pkg.folder}: skipping, working tree is dirty\n" + "\n".join(dirty))
+            raise Fail(f"{pkg.folder} is dirty; refusing to install preflight")
+
+        title = "Update package checks"
+        if args.no_push:
+            if git(pkg.path, "rev-parse", "HEAD") != base or dest.is_symlink():
+                raise Fail(f"{pkg.folder}: expected a clean checkout of origin/{WORK_BRANCH}")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(body)
+            git(pkg.path, "add", "-f", "--", path)
+            env = dict(os.environ, GIT_AUTHOR_NAME=GIT_NAME, GIT_COMMITTER_NAME=GIT_NAME,
+                       GIT_AUTHOR_EMAIL=GIT_EMAIL, GIT_COMMITTER_EMAIL=GIT_EMAIL)
+            run(["git", "commit", "-m", title, "--", path], cwd=pkg.path, env=env)
+            ok(f"{pkg.folder}: installed locally")
             continue
 
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(body)
-
-        env = dict(os.environ)
-        env["GIT_COMMITTER_NAME"] = env["GIT_AUTHOR_NAME"] = GIT_NAME
-        env["GIT_COMMITTER_EMAIL"] = env["GIT_AUTHOR_EMAIL"] = GIT_EMAIL
-        # -f is required and correct: each package lists `.github/` in .gitignore so
-        # Unity's packer keeps it out of the tarball, but the file must stay TRACKED
-        # for the workflow to exist on GitHub. .gitignore cannot untrack an existing
-        # path, so this only silences git's "explicitly named an ignored path" guard.
-        run([
-            "git", "-C", str(pkg.path), "add", "-f", "--",
-            ".github/workflows/release-preflight.yml",
-        ])
-        subject = (
-            "ci: update release-preflight check"
-            if committed
-            else "ci: add release-preflight check for develop->master PRs"
-        )
-        run(["git", "-C", str(pkg.path), "commit", "-m", subject], env=env)
-        if not args.no_push:
-            run(["git", "-C", str(pkg.path), "push", "origin", WORK_BRANCH])
-        ok(f"{pkg.folder}: installed{'' if args.no_push else ' and pushed'}")
+        with tempfile.TemporaryDirectory() as scratch:
+            workflow = pathlib.Path(scratch) / dest.name
+            workflow.write_text(body)
+            blob = git(pkg.path, "hash-object", "-w", str(workflow))
+        url = propose_change(pkg.path, pkg.repo, base, f"release/preflight-{tooling_ref[:12]}",
+                             title, {path: ("100644", blob)})
+        print(f"{pkg.folder}: {url}")
     return 0
 
 
@@ -2421,7 +2441,10 @@ def main(argv: list[str]) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("prepare")
-    p.add_argument("package"); p.add_argument("version"); p.add_argument("date")
+    p.add_argument("package")
+    p.add_argument("version")
+    p.add_argument("date", nargs="?", metavar="YYYY-MM-DD",
+                   help="Defaults to the existing candidate date or today in UTC")
     p.add_argument("--body-file")
     p.set_defaults(fn=cmd_prepare)
     p = sub.add_parser("status"); p.add_argument("package"); p.add_argument("--json", action="store_true"); p.set_defaults(fn=cmd_status)
@@ -2450,6 +2473,7 @@ def main(argv: list[str]) -> int:
     p.add_argument("package")
     p.add_argument("--tier", type=int, choices=[1, 2, 3])
     p.add_argument("--allow-removals", action="store_true")
+    p.add_argument("--wait-for-merge", metavar="APPROVED_SHA", help="Wait up to one hour for this exact release head")
     p.set_defaults(fn=cmd_complete)
     p = sub.add_parser("install-preflight")
     p.add_argument("packages", nargs="*")

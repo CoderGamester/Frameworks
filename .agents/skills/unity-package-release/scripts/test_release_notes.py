@@ -9,7 +9,7 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertTrue(release.notes_match("**New**:\r\n- Feature.\r\n", "**New**:\n- Feature."))
         self.assertFalse(release.notes_match("**New**:\n- Feature A.\n", "**New**:\n- Feature B."))
 
-    def test_open_pr_with_stale_body_resolves_to_sync_phase(self):
+    def test_open_pr_with_edited_body_is_ready_to_await_merge(self):
         facts = {
             "release": None,
             "pointer_current": False,
@@ -22,25 +22,7 @@ class ReleaseNotesTests(unittest.TestCase):
 
         phase, _ = release.resolve_phase(SimpleNamespace(version="1.2.3"), facts)
 
-        self.assertEqual("P2_SYNC_NOTES", phase)
-
-    def test_release_pr_metadata_accepts_exact_standard(self):
-        release.validate_release_pr_metadata(
-            "1.2.3", "**New**:\n- Feature.", "Release 1.2.3", "**New**:\r\n- Feature.\r\n"
-        )
-
-    def test_release_pr_metadata_rejects_title_or_embellished_body(self):
-        with self.assertRaisesRegex(release.Fail, "title"):
-            release.validate_release_pr_metadata(
-                "1.2.3", "**New**:\n- Feature.", "v1.2.3", "**New**:\n- Feature."
-            )
-        with self.assertRaisesRegex(release.Fail, "body"):
-            release.validate_release_pr_metadata(
-                "1.2.3",
-                "**New**:\n- Feature.",
-                "Release 1.2.3",
-                "## Summary\n\n**New**:\n- Feature.",
-            )
+        self.assertEqual("P2_AWAIT_MERGE", phase)
 
     def test_manifest_version_replacement_preserves_bytes(self):
         original = b'\xef\xbb\xbf{\r\n  "name": "example",\r\n  "version": "1.2.2"\r\n}\r\n'
