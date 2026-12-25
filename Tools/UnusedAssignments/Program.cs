@@ -18,7 +18,7 @@ internal static class Program
     private sealed record SourceChange(string Path, string Before, string After);
     private sealed record Finding(string Key, int Line, string Message);
 
-    private static readonly string[][] UnitySymbols =
+    private static readonly string[][] _unitySymbols =
     {
         new[] { "UNITY_6000_0_OR_NEWER", "UNITY_EDITOR", "UNITY_EDITOR_LINUX", "UNITY_ANDROID" },
         new[] { "UNITY_6000_0_OR_NEWER", "UNITY_ANDROID" },
@@ -74,7 +74,7 @@ internal static class Program
             return findings.Values;
 
         var seen = new HashSet<string>();
-        foreach (var symbols in UnitySymbols)
+        foreach (var symbols in _unitySymbols)
         {
             var parseOptions = new CSharpParseOptions(LanguageVersion.CSharp9, preprocessorSymbols: symbols);
             var tree = CSharpSyntaxTree.ParseText(source, parseOptions, path);
