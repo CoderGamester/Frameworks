@@ -9,7 +9,34 @@ from pathlib import Path
 import re
 import sys
 import time
+
+
+# BEGIN MANAGED NUNIT XML
+# Core SHA-256: 5b6d31887b902ed4a6a3a42170fbc477bd16541d2034f87713cd3eb44ab31214
+from collections.abc import Iterator
+from os import PathLike
+from typing import Union
 import xml.etree.ElementTree as ET
+
+
+def read_nunit_xml(source: Union[bytes, str, PathLike[str]]) -> ET.Element:
+    """Parse report bytes or a file path into an unmodified XML element tree."""
+    if isinstance(source, bytes):
+        return ET.fromstring(source)
+    return ET.parse(source).getroot()
+
+
+def nunit_local_name(tag: str) -> str:
+    """Return the local part of an ElementTree tag."""
+    return tag.rsplit("}", 1)[-1]
+
+
+def nunit_elements(scope: ET.Element, tag: str, *, match_local_name: bool = False) -> Iterator[ET.Element]:
+    """Visit matching elements in document order within the supplied XML subtree."""
+    if match_local_name:
+        return (element for element in scope.iter() if nunit_local_name(element.tag) == tag)
+    return scope.iter(tag)
+# END MANAGED NUNIT XML
 
 
 PHASES = {"batch-EditMode": "EditMode", "batch-PlayMode": "PlayMode", "editor-PlayMode": "PlayMode"}
@@ -43,7 +70,7 @@ def inspect_report(path, expected, pid=None, mode=None):
         raise EvidenceError(f"Empty NUnit report {path}")
     if not expected:
         raise EvidenceError("No expected test assemblies were supplied")
-    root = ET.fromstring(data)
+    root = read_nunit_xml(data)
     if root.tag != "test-run":
         raise EvidenceError(f"{path} does not contain a test-run")
     start = read_timestamp(root.get("start-time"))
@@ -51,11 +78,12 @@ def inspect_report(path, expected, pid=None, mode=None):
     if end < start:
         raise EvidenceError(f"{path} ends before it starts")
     counts = {key: int(root.attrib[key]) for key in ("total", "passed", "failed", "inconclusive", "skipped")}
-    cases = list(root.iter("test-case"))
+    cases = list(nunit_elements(root, "test-case"))
     suites = {
         suite.get("name", "").removesuffix(".dll"): suite
-        for suite in root.iter("test-suite")
-        if suite.get("type") == "Assembly" and any(case.get("result") == "Passed" for case in suite.iter("test-case"))
+        for suite in nunit_elements(root, "test-suite")
+        if suite.get("type") == "Assembly"
+        and any(case.get("result") == "Passed" for case in nunit_elements(suite, "test-case"))
     }
     observed = set(suites)
     print(f"{path} bytes={len(data)} start={start.isoformat()} " + " ".join(f"{key}={value}" for key, value in counts.items()))
