@@ -1,0 +1,128 @@
+[
+  {
+    "name": "value-to-ref",
+    "before": "internal sealed class ValueToRefCase\n{\n    public int Read(int input)\n    {\n        int result = 0;\n        result = 1;\n        return result;\n    }\n\n    public int Read(ref int input)\n    {\n        return 1;\n    }\n}\n",
+    "after": "internal sealed class ValueToRefCase\n{\n    public int Read(int input)\n    {\n        return 1;\n    }\n\n    public int Read(ref int input)\n    {\n        int result = 0;\n        result = 1;\n        return result;\n    }\n}\n",
+    "new": 1,
+    "existing": 0
+  },
+  {
+    "name": "ref-to-value",
+    "before": "internal sealed class RefToValueCase\n{\n    public int Read(int input)\n    {\n        return 1;\n    }\n\n    public int Read(ref int input)\n    {\n        int result = 0;\n        result = 1;\n        return result;\n    }\n}\n",
+    "after": "internal sealed class RefToValueCase\n{\n    public int Read(int input)\n    {\n        int result = 0;\n        result = 1;\n        return result;\n    }\n\n    public int Read(ref int input)\n    {\n        return 1;\n    }\n}\n",
+    "new": 1,
+    "existing": 0
+  },
+  {
+    "name": "ref-whitespace",
+    "before": "internal sealed class RefWhitespaceCase\n{\n    public int Read(ref int input)\n    {\n        int result = 0;\n        result = 1;\n        return result;\n    }\n}\n",
+    "after": "\ninternal sealed class RefWhitespaceCase\n{\n    public int Read( ref int input )\n    {\n        int result  =  0;\n        result = 1;\n        return result;\n    }\n}\n",
+    "new": 0,
+    "existing": 1
+  },
+  {
+    "name": "method-arity",
+    "before": "internal sealed class MethodArityCase\n{\n    public int Read<T>()\n    {\n        int result = 0;\n        result = 1;\n        return result;\n    }\n}\n",
+    "after": "internal sealed class MethodArityCase\n{\n    public int Read<T, U>()\n    {\n        int result = 0;\n        result = 1;\n        return result;\n    }\n}\n",
+    "new": 1,
+    "existing": 0
+  },
+  {
+    "name": "type-arity",
+    "before": "internal sealed class TypeArityCase\n{\n    public int Read()\n    {\n        int result = 0;\n        result = 1;\n        return result;\n    }\n}\n",
+    "after": "internal sealed class TypeArityCase<T>\n{\n    public int Read()\n    {\n        int result = 0;\n        result = 1;\n        return result;\n    }\n}\n",
+    "new": 1,
+    "existing": 0
+  },
+  {
+    "name": "overload-parameter",
+    "before": "internal sealed class ParameterCase\n{\n    public int Read(int input)\n    {\n        int result = 0;\n        result = 1;\n        return result;\n    }\n}\n",
+    "after": "internal sealed class ParameterCase\n{\n    public int Read(long input)\n    {\n        int result = 0;\n        result = 1;\n        return result;\n    }\n}\n",
+    "new": 1,
+    "existing": 0
+  },
+  {
+    "name": "operator-transfer",
+    "before": "internal sealed class OperatorCase\n{\n    public static int operator +(OperatorCase left, OperatorCase right)\n    {\n        int result = 0;\n        result = 1;\n        return result;\n    }\n}\n",
+    "after": "internal sealed class OperatorCase\n{\n    public static int operator -(OperatorCase left, OperatorCase right)\n    {\n        int result = 0;\n        result = 1;\n        return result;\n    }\n}\n",
+    "new": 1,
+    "existing": 0
+  },
+  {
+    "name": "indexer-overload",
+    "before": "internal sealed class IndexerCase\n{\n    public int this[int index]\n    {\n        get\n        {\n            int result = 0;\n            result = 1;\n            return result;\n        }\n    }\n}\n",
+    "after": "internal sealed class IndexerCase\n{\n    public int this[string index]\n    {\n        get\n        {\n            int result = 0;\n            result = 1;\n            return result;\n        }\n    }\n}\n",
+    "new": 1,
+    "existing": 0
+  },
+  {
+    "name": "unchanged-and-removed",
+    "before": "internal sealed class RemovedCase\n{\n    public int Keep()\n    {\n        int result = 0;\n        result = 1;\n        return result;\n    }\n\n    public int Remove()\n    {\n        int result = 0;\n        result = 1;\n        return result;\n    }\n}\n",
+    "after": "internal sealed class RemovedCase\n{\n    public int Keep()\n    {\n        int result = 0;\n        result = 1;\n        return result;\n    }\n\n    public int Remove()\n    {\n        return 1;\n    }\n}\n",
+    "new": 0,
+    "existing": 1
+  },
+  {
+    "name": "duplicate-in-member",
+    "before": "internal sealed class DuplicateCase\n{\n    public int Read(int input)\n    {\n        if (input > 0)\n        {\n            int result = 0;\n            result = 1;\n            return result;\n        }\n\n        return 0;\n    }\n}\n",
+    "after": "internal sealed class DuplicateCase\n{\n    public int Read(int input)\n    {\n        if (input > 0)\n        {\n            int result = 0;\n            result = 1;\n            return result;\n        }\n\n        if (input < 0)\n        {\n            int result = 0;\n            result = 1;\n            return result;\n        }\n\n        if (input == 0)\n        {\n            int result = 0;\n            result = 1;\n            return result;\n        }\n\n        return 0;\n    }\n}\n",
+    "new": 2,
+    "existing": 1
+  },
+  {
+    "name": "conversion-target",
+    "before": "internal sealed class ConversionCase\n{\n    public static explicit operator int(ConversionCase source)\n    {\n        int result = 0;\n        result = 1;\n        return result;\n    }\n}\n",
+    "after": "internal sealed class ConversionCase\n{\n    public static explicit operator long(ConversionCase source)\n    {\n        int result = 0;\n        result = 1;\n        return result;\n    }\n}\n",
+    "new": 1,
+    "existing": 0
+  },
+  {
+    "name": "generic-parameter-trivia",
+    "before": "internal sealed class GenericParameterTriviaCase\n{\n    public int Read(System.Collections.Generic.List<int> input)\n    {\n        int result = 0;\n        result = 1;\n        return result;\n    }\n}\n",
+    "after": "internal sealed class GenericParameterTriviaCase\n{\n    public int Read(System.Collections.Generic.List< /* type argument */ int > input)\n    {\n        int result = 0;\n        result = 1;\n        return result;\n    }\n}\n",
+    "new": 0,
+    "existing": 1
+  },
+  {
+    "name": "explicit-interface-method",
+    "before": "namespace ExplicitMethod\n{\n    internal interface IA\n    {\n        int Read();\n    }\n\n    internal interface IB\n    {\n        int Read();\n    }\n\n    internal sealed class ExplicitMethodCase : IA, IB\n    {\n        int IA.Read()\n        {\n            int result = 0;\n            result = 1;\n            return result;\n        }\n\n        int IB.Read()\n        {\n            return 1;\n        }\n    }\n}\n",
+    "after": "namespace ExplicitMethod\n{\n    internal interface IA\n    {\n        int Read();\n    }\n\n    internal interface IB\n    {\n        int Read();\n    }\n\n    internal sealed class ExplicitMethodCase : IA, IB\n    {\n        int IA.Read()\n        {\n            return 1;\n        }\n\n        int IB.Read()\n        {\n            int result = 0;\n            result = 1;\n            return result;\n        }\n    }\n}\n",
+    "new": 1,
+    "existing": 0
+  },
+  {
+    "name": "explicit-interface-property",
+    "before": "namespace ExplicitProperty\n{\n    internal interface IA\n    {\n        int Value { get; }\n    }\n\n    internal interface IB\n    {\n        int Value { get; }\n    }\n\n    internal sealed class ExplicitPropertyCase : IA, IB\n    {\n        int IA.Value\n        {\n            get\n            {\n                int result = 0;\n                result = 1;\n                return result;\n            }\n        }\n\n        int IB.Value\n        {\n            get\n            {\n                return 1;\n            }\n        }\n    }\n}\n",
+    "after": "namespace ExplicitProperty\n{\n    internal interface IA\n    {\n        int Value { get; }\n    }\n\n    internal interface IB\n    {\n        int Value { get; }\n    }\n\n    internal sealed class ExplicitPropertyCase : IA, IB\n    {\n        int IA.Value\n        {\n            get\n            {\n                return 1;\n            }\n        }\n\n        int IB.Value\n        {\n            get\n            {\n                int result = 0;\n                result = 1;\n                return result;\n            }\n        }\n    }\n}\n",
+    "new": 1,
+    "existing": 0
+  },
+  {
+    "name": "explicit-interface-indexer",
+    "before": "namespace ExplicitIndexer\n{\n    internal interface IA\n    {\n        int this[int index] { get; }\n    }\n\n    internal interface IB\n    {\n        int this[int index] { get; }\n    }\n\n    internal sealed class ExplicitIndexerCase : IA, IB\n    {\n        int IA.this[int index]\n        {\n            get\n            {\n                int result = 0;\n                result = 1;\n                return result;\n            }\n        }\n\n        int IB.this[int index]\n        {\n            get\n            {\n                return 1;\n            }\n        }\n    }\n}\n",
+    "after": "namespace ExplicitIndexer\n{\n    internal interface IA\n    {\n        int this[int index] { get; }\n    }\n\n    internal interface IB\n    {\n        int this[int index] { get; }\n    }\n\n    internal sealed class ExplicitIndexerCase : IA, IB\n    {\n        int IA.this[int index]\n        {\n            get\n            {\n                return 1;\n            }\n        }\n\n        int IB.this[int index]\n        {\n            get\n            {\n                int result = 0;\n                result = 1;\n                return result;\n            }\n        }\n    }\n}\n",
+    "new": 1,
+    "existing": 0
+  },
+  {
+    "name": "explicit-interface-event-add",
+    "before": "namespace ExplicitEventAdd\n{\n    internal interface IA\n    {\n        event System.Action Changed;\n    }\n\n    internal interface IB\n    {\n        event System.Action Changed;\n    }\n\n    internal sealed class ExplicitEventAddCase : IA, IB\n    {\n        event System.Action IA.Changed\n        {\n            add\n            {\n                int result = 0;\n                result = 1;\n                System.Console.WriteLine(result);\n            }\n            remove { }\n        }\n\n        event System.Action IB.Changed\n        {\n            add\n            {\n                System.Console.WriteLine(1);\n            }\n            remove { }\n        }\n    }\n}\n",
+    "after": "namespace ExplicitEventAdd\n{\n    internal interface IA\n    {\n        event System.Action Changed;\n    }\n\n    internal interface IB\n    {\n        event System.Action Changed;\n    }\n\n    internal sealed class ExplicitEventAddCase : IA, IB\n    {\n        event System.Action IA.Changed\n        {\n            add\n            {\n                System.Console.WriteLine(1);\n            }\n            remove { }\n        }\n\n        event System.Action IB.Changed\n        {\n            add\n            {\n                int result = 0;\n                result = 1;\n                System.Console.WriteLine(result);\n            }\n            remove { }\n        }\n    }\n}\n",
+    "new": 1,
+    "existing": 0
+  },
+  {
+    "name": "explicit-interface-event-remove",
+    "before": "namespace ExplicitEventRemove\n{\n    internal interface IA\n    {\n        event System.Action Changed;\n    }\n\n    internal interface IB\n    {\n        event System.Action Changed;\n    }\n\n    internal sealed class ExplicitEventRemoveCase : IA, IB\n    {\n        event System.Action IA.Changed\n        {\n            add { }\n            remove\n            {\n                int result = 0;\n                result = 1;\n                System.Console.WriteLine(result);\n            }\n        }\n\n        event System.Action IB.Changed\n        {\n            add { }\n            remove\n            {\n                System.Console.WriteLine(1);\n            }\n        }\n    }\n}\n",
+    "after": "namespace ExplicitEventRemove\n{\n    internal interface IA\n    {\n        event System.Action Changed;\n    }\n\n    internal interface IB\n    {\n        event System.Action Changed;\n    }\n\n    internal sealed class ExplicitEventRemoveCase : IA, IB\n    {\n        event System.Action IA.Changed\n        {\n            add { }\n            remove\n            {\n                System.Console.WriteLine(1);\n            }\n        }\n\n        event System.Action IB.Changed\n        {\n            add { }\n            remove\n            {\n                int result = 0;\n                result = 1;\n                System.Console.WriteLine(result);\n            }\n        }\n    }\n}\n",
+    "new": 1,
+    "existing": 0
+  },
+  {
+    "name": "explicit-interface-whitespace",
+    "before": "namespace ExplicitInterfaceWhitespace\n{\n    internal interface IA<T>\n    {\n        int Read();\n    }\n\n    internal sealed class ExplicitInterfaceWhitespaceCase : IA<int>\n    {\n        int IA<int>.Read()\n        {\n            int result = 0;\n            result = 1;\n            return result;\n        }\n    }\n}\n",
+    "after": "namespace ExplicitInterfaceWhitespace\n{\n    internal interface IA<T>\n    {\n        int Read();\n    }\n\n    internal sealed class ExplicitInterfaceWhitespaceCase : IA<int>\n    {\n        int IA< int > . Read()\n        {\n            int result = 0;\n            result = 1;\n            return result;\n        }\n    }\n}\n",
+    "new": 0,
+    "existing": 1
+  }
+]
