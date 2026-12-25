@@ -15,9 +15,12 @@ The host uses URP. Keep packages other than UI Service independent of the render
 | README or package metadata | Run `python3 -B Tools/verify-host-docs.py` with submodules initialized. |
 | Host or package structure | [Frameworks guardrails](.github/workflows/frameworks-guardrails.yml) checks assembly boundaries, changed text and relevant guides. Naming and documentation preferences produce warnings. |
 | Package PR | Run `bash Tools/check-package-pr.sh <package-root> <base-sha>` against the package’s PR base. |
+| Agent guide or skill | Run `python3 -B Tools/lint-agent-guides.py`. If you change the linter, also run `python3 -B Tools/lint-agent-guides.py --self-test`. |
 | Unity behavior | Close the Editor and run `Tools/test-all.sh batch` for EditMode and PlayMode. Inspect the XML reports under `.test-all/runs/`. |
 | Rendering, Addressables or samples | Run the interactive Editor check below and inspect the Game view. Reimport changed samples before testing. |
 | Installation or dependencies | Use the [compatibility runner](Tools/verify-unity-compatibility.sh) to test source and published installs in clean projects. |
+
+Roslyn-enabled editors can use the host [`.editorconfig`](.editorconfig) to flag unnecessary assignments during editing. For state and Unity member ownership, follow the [code standards audit](.agents/skills/code-standards-audit/SKILL.md).
 
 ### Compare Editor and batch PlayMode results
 

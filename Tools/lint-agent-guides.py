@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate repository AGENTS.md structure without rewriting any guide."""
+"""Validate repository guides and skills without rewriting them."""
 
 from __future__ import annotations
 
@@ -18,7 +18,14 @@ EXCLUDED_PARTS = {".git", "Library", "Temp", "Logs", "obj"}
 CANONICAL_SKILLS_PATH = Path(".agents/skills")
 CLAUDE_SKILLS_PATH = Path(".claude/skills")
 EXPECTED_WRAPPER = b"@AGENTS.md\n"
-LINK_PATTERN = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
+LINK_DESTINATION = r"<[^>\n]+>|(?:[^\s()]|\([^()\n]*\))+"
+LINK_PATTERN = re.compile(
+    rf"!?\[[^\]\n]*\]\([ \t]*({LINK_DESTINATION})"
+    r"""(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?[ \t]*\)"""
+)
+LINK_DEFINITION_PATTERN = re.compile(rf"^ {{0,3}}\[[^\]\n]+\]:[ \t]*({LINK_DESTINATION})", re.MULTILINE)
+INLINE_CODE_PATTERN = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
+FENCE_PATTERN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 HEADING_PATTERN = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$", re.MULTILINE)
 SHARED_PATTERN = re.compile(
     r"<!-- BEGIN SHARED TEST RULES -->.*?<!-- END SHARED TEST RULES -->",
@@ -61,22 +68,119 @@ def WordBudget(path: Path) -> int:
     return 1800
 
 
-def CheckLinks(path: Path, text: str, errors: list[str]) -> None:
-    for raw_target in LINK_PATTERN.findall(text):
-        target = raw_target.strip().strip("<>")
+def MarkdownProse(text: str) -> str:
+    lines = []
+    fence = ""
+    for line in text.splitlines():
+        match = FENCE_PATTERN.match(line)
+        if not fence:
+            if match:
+                fence = match[1]
+            else:
+                lines.append(line)
+        elif match and match[1][0] == fence[0] and len(match[1]) >= len(fence) and not match[2].strip():
+            fence = ""
+    return "\n".join(lines)
+
+
+def MarkdownAnchors(text: str) -> set[str]:
+    anchors = set()
+    for heading in HEADING_PATTERN.findall(MarkdownProse(text)):
+        base = Slug(heading)
+        anchor = base
+        suffix = 0
+        while anchor in anchors:
+            suffix += 1
+            anchor = f"{base}-{suffix}"
+        anchors.add(anchor)
+    return anchors
+
+
+def CheckLinks(root: Path, path: Path, text: str, errors: list[str]) -> None:
+    relative = path.relative_to(root)
+    prose = INLINE_CODE_PATTERN.sub("", MarkdownProse(text))
+    targets = LINK_PATTERN.findall(prose) + LINK_DEFINITION_PATTERN.findall(prose)
+    checkout_root = root.resolve()
+    for raw_target in targets:
+        target = raw_target.strip("<>")
         if target.startswith(("http://", "https://", "mailto:")):
             continue
 
         file_part, separator, fragment = target.partition("#")
-        destination = path if not file_part else (path.parent / unquote(file_part)).resolve()
+        link_path = Path(unquote(file_part))
+        destination = path if not file_part else (path.parent / link_path).resolve()
+        if link_path.is_absolute() or not destination.is_relative_to(checkout_root):
+            errors.append(f"{relative}: link must resolve within the checkout: {target}")
+            continue
         if not destination.exists():
-            errors.append(f"{path.relative_to(ROOT)}: missing link target {target}")
+            errors.append(f"{relative}: missing link target {target}")
             continue
 
-        if separator and destination.is_file() and destination.suffix.lower() == ".md":
-            anchors = {Slug(heading) for heading in HEADING_PATTERN.findall(destination.read_text(encoding="utf-8"))}
+        if separator and fragment and destination.is_file() and destination.suffix.lower() == ".md":
+            anchors = MarkdownAnchors(destination.read_text(encoding="utf-8"))
             if unquote(fragment).lower() not in anchors:
-                errors.append(f"{path.relative_to(ROOT)}: missing heading anchor {target}")
+                errors.append(f"{relative}: missing heading anchor {target}")
+
+
+def NextFrontmatterLine(frontmatter: list[str], index: int) -> str:
+    return next(
+        (line for line in frontmatter[index + 1:] if line.strip() and not line.lstrip().startswith("#")),
+        "",
+    )
+
+
+def ValidSkillDescription(frontmatter: list[str]) -> bool:
+    fields = [(index, line) for index, line in enumerate(frontmatter) if line.startswith("description:")]
+    if len(fields) != 1:
+        return False
+
+    index, field = fields[0]
+    raw_value = field.removeprefix("description:")
+    value = raw_value.strip()
+    if not value or not raw_value.startswith(" ") or value[0] in "'\"|>[{&!*%@`#]}":
+        return False
+    if value.startswith(("- ", "? ", ": ")) or re.search(r":(?:\s|$)|\s#", value):
+        return False
+    yaml_literals = {"null", "true", "false", "yes", "no", "on", "off"}
+    if not any(char.isalpha() for char in value) or value.lower() in yaml_literals:
+        return False
+    return not NextFrontmatterLine(frontmatter, index).startswith((" ", "\t"))
+
+
+def HasSequenceMetadata(frontmatter: list[str]) -> bool:
+    for index, field in enumerate(frontmatter):
+        if not field.startswith("metadata:"):
+            continue
+        value = field.removeprefix("metadata:").strip()
+        if value.startswith("["):
+            return True
+        if (not value or value.startswith("#")) and re.match(r"^\s*-(?:\s|$)", NextFrontmatterLine(frontmatter, index)):
+            return True
+    return False
+
+
+def CheckSkillDocs(root: Path, errors: list[str]) -> None:
+    skills = root / CANONICAL_SKILLS_PATH
+    for entry in sorted(skills.glob("*/SKILL.md")):
+        relative = entry.relative_to(root)
+        text = entry.read_text(encoding="utf-8")
+        lines = text.splitlines()
+        if not lines or lines[0] != "---" or "---" not in lines[1:]:
+            errors.append(f"{relative}: missing skill frontmatter")
+            continue
+
+        frontmatter = lines[1:lines.index("---", 1)]
+        names = [line for line in frontmatter if line.startswith("name:")]
+        if names != [f"name: {entry.parent.name}"]:
+            errors.append(f"{relative}: name must match the skill directory ({entry.parent.name})")
+        if not ValidSkillDescription(frontmatter):
+            errors.append(f"{relative}: description must be one non-empty plain YAML line")
+        if HasSequenceMetadata(frontmatter):
+            errors.append(f"{relative}: optional metadata accepts a mapping, not a sequence")
+        CheckLinks(root, entry, text, errors)
+
+    for reference in sorted(skills.glob("*/references/**/*.md")):
+        CheckLinks(root, reference, reference.read_text(encoding="utf-8"), errors)
 
 
 def CheckCompanions(path: Path, errors: list[str]) -> None:
@@ -268,6 +372,51 @@ def EmptyRootSections(text: str) -> list[str]:
     return empty
 
 
+def SkillDocsSelfTest(root: Path) -> bool:
+    skill = root / CANONICAL_SKILLS_PATH / "example"
+    entry = skill / "SKILL.md"
+    reference = skill / "references" / "steps.md"
+    reference.parent.mkdir()
+    description = "description: Verify a project guide."
+    metadata = "metadata:\n  short-description: Compare the project."
+    entry_text = (
+        f"---\nname: example\n{description}\n{metadata}\n---\n\n# Example\n\n"
+        "[Steps](references/steps.md#steps) and [the repeated heading][repeat].\n"
+        "[External](https://example.com/guide)\n\n"
+        "Inline example `[Example](sample.md)`.\n\n"
+        "```markdown\n[Illustration](placeholder.md)\n```\n\n"
+        "[repeat]: references/steps.md#repeated-1\n"
+    )
+    reference_text = "# Steps\n\nSee [Example](../SKILL.md#example).\n\n## Repeated\n\n## Repeated\n"
+    cases = (
+        ("valid skill", None, "", ""),
+        ("wrong skill name", entry, "name: example", "name: wrong"),
+        ("missing description", entry, description + "\n", ""),
+        ("null description", entry, description, "description: null"),
+        ("malformed metadata", entry, metadata, "metadata: ["),
+        ("sequence metadata", entry, metadata, "metadata:\n  - item"),
+        ("malformed description", entry, description, "description: Steps: run the check."),
+        ("multiline description", entry, description, "description: >\n  Run the check."),
+        ("missing link target", entry, "steps.md#steps", "absent.md"),
+        ("missing reference-style link target", entry, "steps.md#repeated-1", "absent.md"),
+        ("missing reference anchor", reference, "SKILL.md#example", "SKILL.md#absent"),
+    )
+    for case, changed, original, replacement in cases:
+        for path, text in ((entry, entry_text), (reference, reference_text)):
+            if path == changed:
+                text = text.replace(original, replacement)
+            path.write_text(text, encoding="utf-8")
+        errors: list[str] = []
+        CheckSkillDocs(root, errors)
+        if changed is None and not errors:
+            continue
+        if changed is not None and any(str(changed.relative_to(root)) in error for error in errors):
+            continue
+        print(f"SELF-TEST FAILED: {case}: {errors}")
+        return False
+    return True
+
+
 def SelfTest() -> int:
     complete = "\n".join(f"{heading}\n- Enforced rule." for heading in ROOT_REQUIRED_HEADINGS)
     if MissingRootSections(complete) or EmptyRootSections(complete):
@@ -332,6 +481,9 @@ def SelfTest() -> int:
             print("SELF-TEST FAILED: wrong dangling skill target was accepted")
             return 1
 
+        if not SkillDocsSelfTest(root):
+            return 1
+
         scripts = root / ".agents" / "skills" / "fixture" / "scripts"
         scripts.mkdir(parents=True)
         script = scripts / "harness.py"
@@ -352,7 +504,7 @@ def SelfTest() -> int:
             print("SELF-TEST FAILED: a repo-relative script fixture was rejected")
             return 1
 
-    print("SELF-TEST PASSED: guide sections, skill aliases, and script path literals pass in both directions")
+    print("SELF-TEST PASSED: guide sections, skill aliases, skill metadata and links, and script path literals pass in both directions")
     return 0
 
 
@@ -373,6 +525,7 @@ def Main(argv: list[str]) -> int:
 
     CheckWrappers(ROOT, guides, errors)
     CheckSkillAliases(ROOT, errors)
+    CheckSkillDocs(ROOT, errors)
     CheckSkillScriptLiterals(ROOT, errors)
     CheckReleaseSkillDocs(ROOT, errors)
     CheckHookConfig(ROOT, errors)
@@ -391,7 +544,7 @@ def Main(argv: list[str]) -> int:
         if re.search(r"^##\s+.*Coverage Register", text, re.MULTILINE | re.IGNORECASE):
             errors.append(f"{relative}: volatile coverage register belongs in run artifacts")
 
-        CheckLinks(path, text, errors)
+        CheckLinks(ROOT, path, text, errors)
         CheckCompanions(path, errors)
         if relative == Path("AGENTS.md"):
             for heading in MissingRootSections(text):

@@ -30,7 +30,7 @@ Use the package's declared supported streams, not every historical Unity version
 
 For UI input, distinguish:
 
-- UI Toolkit runtime input through Unity InputForUI.
+- UI Toolkit runtime input through Unity InputForUI. Add a uGUI `EventSystem` only when observed behavior requires it.
 - uGUI input through `EventSystem` and an input module.
 - Input System APIs still needed by gestures, touch simulation, or gameplay even when uGUI is removed.
 
