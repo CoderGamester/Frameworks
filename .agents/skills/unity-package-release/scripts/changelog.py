@@ -21,7 +21,7 @@ exactly what the published release bodies do. The real hazards are structural:
 Usage:
     changelog.py section [--any] <CHANGELOG.md> <version>  # print the section body
     changelog.py prev-tag <version> <tag>...               # resolve the compare base
-    changelog.py validate-pending <CHANGELOG.md> <version> <date> [--baseline FILE]
+    changelog.py validate-pending <CHANGELOG.md> <version> [date] [--baseline FILE]
     changelog.py rewrite-pending <CHANGELOG.md> <version> <date> <BODY.md>
 
 `section` asserts the version is the file's newest section (gates G8/G9). Pass
@@ -30,6 +30,7 @@ Usage:
 
 from __future__ import annotations
 
+import datetime as dt
 import pathlib
 import re
 import sys
@@ -225,6 +226,22 @@ def _historical_suffix(path: str | pathlib.Path, pending_version: str) -> str:
     return _historical_suffix_bytes(pathlib.Path(path).read_bytes(), pending_version)
 
 
+def utc_today() -> dt.date:
+    return dt.datetime.now(dt.timezone.utc).date()
+
+
+def validate_release_date(value: str) -> None:
+    try:
+        date = dt.date.fromisoformat(value)
+    except ValueError as exc:
+        raise ChangelogError(f"Invalid release date {value!r}. Expected YYYY-MM-DD.") from exc
+    if date.isoformat() != value:
+        raise ChangelogError(f"Invalid release date {value!r}. Expected YYYY-MM-DD.")
+    today = utc_today()
+    if date > today:
+        raise ChangelogError(f"CHANGELOG date {value} is in the future (today is {today} UTC).")
+
+
 def validate_pending(
     path: str | pathlib.Path,
     version: str,
@@ -258,7 +275,8 @@ def validate_pending(
         raise ChangelogError(
             f"[{version}] is not the highest version; found [{ranked[0]['version']}]"
         )
-    if expected_date and section["date"] != expected_date:
+    validate_release_date(section["date"])
+    if expected_date is not None and section["date"] != expected_date:
         raise ChangelogError(
             f"[{version}] is dated {section['date']}; expected {expected_date}"
         )
@@ -294,6 +312,7 @@ def rewrite_pending(
     body: str,
 ) -> None:
     """Replace only Unreleased/current-version prose, preserving file byte conventions."""
+    validate_release_date(date)
     target = pathlib.Path(path)
     raw = target.read_bytes()
     bom = b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b""
@@ -384,13 +403,13 @@ def main(argv: list[str]) -> int:
                 die("--baseline requires a file")
             baseline = args[index + 1]
             del args[index : index + 2]
-        if len(args) != 3:
+        if len(args) not in (2, 3):
             die(
                 "usage: changelog.py validate-pending <CHANGELOG.md> <version> "
-                "<YYYY-MM-DD> [--baseline FILE]"
+                "[YYYY-MM-DD] [--baseline FILE]"
             )
         try:
-            section = validate_pending(args[0], args[1], args[2], baseline=baseline)
+            section = validate_pending(*args, baseline=baseline)
         except ChangelogError as exc:
             die(str(exc))
         print(
